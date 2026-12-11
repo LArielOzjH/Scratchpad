@@ -70,7 +70,7 @@ cask "scratchpad" do
   desc "Lightweight, keyboard-first macOS menu-bar todo utility backed by Markdown"
   homepage "https://github.com/${OWNER}/${REPO}"
 
-  depends_on macos: ">= :sonoma"
+  depends_on macos: :sonoma
 
   app "Scratchpad.app"
 
