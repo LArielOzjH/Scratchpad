@@ -1,21 +1,54 @@
+<div align="center">
+
+<img src="Assets/icon-hero.png" width="128" height="128" alt="Scratchpad App Icon" />
+
 # Scratchpad
 
-> **便笺 × Scratchpad Memory** — A lightweight, keyboard-first native macOS menu-bar todo utility backed by plain-text Markdown.
+**便笺 × Scratchpad Memory** — A lightweight, keyboard-first native macOS menu-bar todo utility backed by plain-text Markdown.
+
+<p>
+  <a href="https://github.com/LArielOzjH/Scratchpad/releases/latest">
+    <img src="https://img.shields.io/github/v/release/LArielOzjH/Scratchpad?style=flat&color=2E63F1&labelColor=1B1D23&label=release" alt="Latest Release" />
+  </a>
+  <img src="https://img.shields.io/badge/macOS-14.0%2B-2E63F1?style=flat&logo=apple&logoColor=white&labelColor=1B1D23" alt="macOS 14.0+" />
+  <img src="https://img.shields.io/badge/arch-Apple%20Silicon%20%7C%20Intel-484E5C?style=flat&labelColor=1B1D23" alt="Universal Binary" />
+  <img src="https://img.shields.io/badge/Swift-6%20%C2%B7%20AppKit%20%2B%20SwiftUI-1B1D23?style=flat&logo=swift&logoColor=F05138&labelColor=1B1D23" alt="Swift 6" />
+  <a href="https://github.com/LArielOzjH/homebrew-tap">
+    <img src="https://img.shields.io/badge/Homebrew-LArielOzjH%2Ftap-C67236?style=flat&logo=homebrew&logoColor=white&labelColor=1B1D23" alt="Homebrew Tap" />
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/license-MIT-484E5C?style=flat&labelColor=1B1D23" alt="MIT License" />
+  </a>
+</p>
+
+<p>
+  <a href="#install">Install</a> •
+  <a href="#philosophy">Philosophy</a> •
+  <a href="#highlights">Highlights</a> •
+  <a href="#keymap">Keymap</a> •
+  <a href="#plain-text-storage">Storage</a> •
+  <a href="#build--release">Build & Release</a>
+</p>
+
+</div>
+
+---
+
+## Philosophy
+
+Inspired by **on-chip Scratchpad Memory (SPM)** in computer architecture and ultra-minimal menu-bar tools like [ToDoBar](https://github.com/menubar-apps/ToDoBar), Scratchpad separates your focus into two clean tiers without deadlines, Pomodoro timers, or visual clutter:
+
+- **Present (`L1`)** — Your tight, active working set (`~/.scratchpad/today.md`), with a collapsible Completed fold (`z`).
+- **Horizon (`L2`)** — Multi-week research tracks, books, and papers (`~/.scratchpad/long-term.md`) with 1-level sub-tasks and progress tracking.
+- **Prefetch (`p`)** — Project any Horizon item or sub-task straight into Present (`@today`) while keeping a single source of truth for completion status.
 
 ## Highlights
 
-- **Native macOS 14+ / 15 Sequoia AppKit + SwiftUI**: Zero Dock icon (`LSUIElement`), native `NSPopover` Menu Bar summon (plus optional HUD Center mode), instant focus restoration to your previous app on `Esc`, and zero Accessibility permissions required (Carbon `RegisterEventHotKey`).
-- **Two-Tier Horizon Model**:
-  - **Present (`L1`)**: Active working set (`~/.scratchpad/today.md`), with collapsible Completed drawer (`z`).
-  - **Horizon (`L2`)**: Long-term reading, research, and project tracks (`~/.scratchpad/long-term.md`) with 1-level sub-tasks and progress tracking.
-  - **Prefetch (`p`)**: Project any Horizon task or sub-task into Present (`@today`) with single-source-of-truth completion sync.
-- **Strict 1-Level Sub-Pages + `Tab` Inline Tree**:
-  - Press `Tab` at the root list to expand sub-tasks inline and navigate/toggle/edit them directly (`j/k/x/i/a/dd/p/gx`).
-  - Press `Enter` or `l` to slide into the task's 1-level sub-page (sub-TODOs + Markdown notes) inside the same panel.
-- **Clean Link & Local File Chips**: Hides raw `https://` and long paths in view mode; formats `[Label](url)`, arXiv/GitHub links, and local paths (including macOS paths with spaces) into middle-truncated clickable chips. Open with `gx`, reveal in Finder with `gf`, or drag-and-drop files straight from Finder.
-- **Vim Modal Engine + Chinese IME Protection**: Summons directly into `NORMAL` mode (`j/k/x/a/o/O/i/r/R/dd/u/⌃R/J/K/Tab/1/2/p/m/z/gx/gf///⌘K/:/⌘,/?`), with native AppKit `AutoFocusTextField` and IME `hasMarkedText()` protection.
-- **Restrained Slate Aesthetic**: Auto / Light / Dark synced onto native `NSPopover`, Scheme B tonal header/footer bands, curated **SF Pro / Avenir** typography, and 5 restrained semantic accents (`Copper`, `Vermilion`, `Indigo`, `Pine`, `Slate`).
-- **Plain-Text Markdown Storage**: Lives in `~/.scratchpad/` (`today.md`, `long-term.md`, `archive.md`, `config.json`) with live file watching for external Neovim / VS Code edits.
+- **Featherweight Native macOS Utility (`~2.8 MB` Universal DMG)** — Pure Swift 6 + AppKit + SwiftUI, zero Dock icon (`LSUIElement`), native `NSPopover` Menu Bar summon (plus optional HUD Center mode), instant focus restoration to your previous app on `Esc`, and **zero Accessibility permissions** required (Carbon `RegisterEventHotKey`).
+- **Strict 1-Level Sub-Pages + `Tab` Inline Tree** — Press `Tab` at the root list to expand sub-tasks inline and navigate/toggle/rename them directly; press `Enter` or `l` to slide into a focused 1-level sub-page (sub-TODOs + Markdown notes) inside the same panel.
+- **Clean Link & Local File Chips** — Never clutters task titles with raw `https://` URLs or long paths. Automatically formats `[Label](url)`, arXiv/GitHub links, and local paths (including macOS paths with spaces) into clickable middle-truncated chips. Open via click or `gx`, reveal in Finder via `gf`, or drag-and-drop files straight from Finder.
+- **Vim Modal Engine + Chinese IME Protection** — Summons directly into `NORMAL` mode with deterministic AppKit text focus and full `hasMarkedText()` protection for Chinese/Japanese IME composition.
+- **Restrained Slate Craft** — Auto / Light / Dark synced onto native `NSPopover`, tonal header/footer bands, curated **SF Pro / Avenir** typography, and 5 restrained semantic accents (`Copper`, `Vermilion`, `Indigo`, `Pine`, `Slate`).
 
 ## Install
 
@@ -35,44 +68,63 @@ brew upgrade --cask --no-quarantine scratchpad
 
 ### Direct DMG Download
 
-Download the latest Universal (`arm64` Apple Silicon + `x86_64` Intel, macOS 14.0+) `.dmg` from [GitHub Releases](https://github.com/LArielOzjH/Scratchpad/releases/latest), drag `Scratchpad.app` into `/Applications`, and if macOS Gatekeeper flags the unsigned open-source build on first launch, clear quarantine once:
+Download the latest Universal (`arm64` Apple Silicon + `x86_64` Intel, macOS 14.0+) `.dmg` from [GitHub Releases](https://github.com/LArielOzjH/Scratchpad/releases/latest) and drag `Scratchpad.app` into `/Applications`.
 
-```bash
-xattr -cr /Applications/Scratchpad.app
+> [!NOTE]
+> Scratchpad is an unsigned open-source build (no paid Apple Developer ID notarization). If macOS Gatekeeper flags it on first launch after downloading from the internet, clear the quarantine attribute once in Terminal:
+> ```bash
+> xattr -cr /Applications/Scratchpad.app
+> ```
+
+## Keymap
+
+| Category | Key | Action |
+| :--- | :--- | :--- |
+| **Summon** | `⌥ ?` *(⌥/ or ⌥⇧/, configurable)* | Toggle Scratchpad globally |
+| | Click Menu Bar Icon | Toggle native Menu Bar popover |
+| **Navigate** | `j` / `k` · `gg` / `G` | Move cursor · Jump to top / bottom |
+| | `1` / `2` | Switch `Present (L1)` / `Horizon (L2)` |
+| | `Tab` | Expand / collapse sub-tasks inline |
+| | `Enter` / `l` / `→` | Open 1-level sub-page |
+| | `h` / `←` / `Esc` | Pop back / Dismiss panel (restores previous app) |
+| **Edit** | `x` / `Space` | Toggle done |
+| | `a` / `o` / `O` | Add task or sub-task below / at top |
+| | `i` / `r` · `R` | Rename focused item inline · Rename parent in sub-page |
+| | `e` | Edit Markdown scratch notes in sub-page |
+| | `dd` | Delete item (or safely evict prefetched item from Present) |
+| | `u` / `⌃R` | Undo / Redo |
+| | `J` / `K` or `⌥↓` / `⌥↑` | Reorder item |
+| **Memory** | `p` / `m` | Prefetch `Horizon ↔ Present` / Move `Present ↔ Horizon` |
+| | `z` | Fold / unfold completed items in `Present` |
+| **Tools** | `gx` / `gf` | Open attached link or file / Reveal file in Finder |
+| | `/` · `⌘K` / `:` | Filter list · Command Palette |
+| | `⌘,` · `⌘⇧P` · `?` | Preferences · Pin on top · Keyboard Shortcuts |
+
+## Plain-Text Storage
+
+Everything lives locally as clean, human-readable Markdown inside `~/.scratchpad/` (`today.md`, `long-term.md`, `archive.md`, `config.json`) with live file watching when edited externally in Neovim or VS Code:
+
+```markdown
+- [ ] Superscalar RISC-V Processor Design
+  > Reference notes & [Architecture Spec](~/Research/Hardware Lab/RISC-V-Spec.pdf)
+  - [x] Ch. 1–2 Instruction Fetch & Branch Prediction
+  - [ ] Ch. 3 Register Renaming & Reorder Buffer @today
 ```
 
-## Build from Source & Release
+## Build & Release
+
+Requires macOS 14.0+ and Apple Command Line Tools (`swift` 6.0+; no full Xcode installation needed):
 
 ```bash
 make test                  # Run Swift Testing suite
 make run                   # Build release dist/Scratchpad.app and launch
 make install               # Install into /Applications/Scratchpad.app and launch
 make dmg                   # Build Universal (arm64 + x86_64) dist/Scratchpad-0.1.0-universal.dmg
-./scripts/release.sh 0.2.0 # Build DMG, publish GitHub Release, and update LArielOzjH/homebrew-tap
+./scripts/release.sh 0.2.0 # Test, build Universal DMG, publish GitHub Release & update Homebrew Tap
 ```
 
-*(If you have a paid Apple Developer ID certificate, pass `SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" make dmg` and notarize with `xcrun notarytool`.)*
+*(If you have a paid Apple Developer ID certificate, pass `SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" make dmg` and notarize via `xcrun notarytool`.)*
 
-## Core Vim Keymap
+## License
 
-| Key | Action |
-|---|---|
-| `⌥ ?` *(⌥/ or ⌥⇧/, configurable in `⌘,`)* | Summon / Dismiss Scratchpad |
-| Click Menu Bar Icon | Toggle native Menu Bar popover |
-| `j` / `k`, `gg` / `G` | Navigate list |
-| `x` / `Space` | Toggle done |
-| `a` / `o` / `O` | Add task or sub-task below / at top |
-| `i` / `r` | Rename focused task or sub-task inline |
-| `R` | Rename parent task title inside sub-page |
-| `dd` | Delete item (or safely evict prefetched item from Present) |
-| `u` / `⌃R` | Undo / Redo |
-| `J` / `K` or `⌥↓` / `⌥↑` | Reorder item |
-| `Enter` / `l` / `→` | Open 1-level sub-page |
-| `h` / `←` / `Esc` | Pop back / Dismiss panel |
-| `Tab` | Expand / collapse sub-tasks inline |
-| `1` / `2` | Switch `Present (L1)` / `Horizon (L2)` |
-| `p` / `m` | Prefetch `Horizon ↔ Present` / Move `Present ↔ Horizon` |
-| `z` | Fold / unfold completed items in `Present` |
-| `e` | Edit Markdown notes inside sub-page |
-| `gx` / `gf` | Open attached link/file / Reveal file in Finder |
-| `/` · `⌘K` / `:` · `⌘,` · `⌘⇧P` · `?` | Filter · Command Palette · Preferences · Pin · Shortcuts |
+[MIT](LICENSE) © 2026 [LArielOzjH](https://github.com/LArielOzjH)
