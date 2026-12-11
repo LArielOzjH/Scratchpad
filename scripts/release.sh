@@ -35,22 +35,26 @@ if ! git rev-parse "$TAG" >/dev/null 2>&1; then
 fi
 git push origin HEAD --tags
 
-if gh release view "$TAG" --repo "${OWNER}/${REPO}" >/dev/null 2>&1; then
-  gh release upload "$TAG" "$DMG_PATH" --repo "${OWNER}/${REPO}" --clobber
-else
-  gh release create "$TAG" "$DMG_PATH" \
-    --repo "${OWNER}/${REPO}" \
-    --title "Scratchpad ${TAG}" \
-    --notes "Universal macOS build (Apple Silicon \`arm64\` + Intel \`x86_64\`, macOS 14.0+).
+RELEASE_NOTES="Universal macOS build (Apple Silicon \`arm64\` + Intel \`x86_64\`, macOS 14.0+).
 
 ### Install via Homebrew
 \`\`\`bash
 brew tap ${OWNER}/tap
+brew trust ${OWNER}/tap
 brew install --cask --no-quarantine scratchpad
 \`\`\`
 
 ### SHA-256
 \`${SHA256}\`"
+
+if gh release view "$TAG" --repo "${OWNER}/${REPO}" >/dev/null 2>&1; then
+  gh release upload "$TAG" "$DMG_PATH" --repo "${OWNER}/${REPO}" --clobber
+  gh release edit "$TAG" --repo "${OWNER}/${REPO}" --notes "$RELEASE_NOTES"
+else
+  gh release create "$TAG" "$DMG_PATH" \
+    --repo "${OWNER}/${REPO}" \
+    --title "Scratchpad ${TAG}" \
+    --notes "$RELEASE_NOTES"
 fi
 
 echo "==> Updating ${OWNER}/${TAP_REPO} cask..."

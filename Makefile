@@ -1,10 +1,17 @@
-.PHONY: test build app universal dmg run install clean
+.PHONY: test build icon app universal dmg run install clean
 
 test:
 	swift test
 
 build:
 	swift build
+
+icon:
+	rm -rf Assets/AppIcon.iconset
+	swift scripts/generate_icon.swift Assets/AppIcon.iconset
+	cp Assets/AppIcon.iconset/icon_256x256@2x.png Assets/icon-hero.png
+	iconutil -c icns Assets/AppIcon.iconset -o Assets/AppIcon.icns
+	rm -rf Assets/AppIcon.iconset
 
 app:
 	chmod +x scripts/bundle.sh
