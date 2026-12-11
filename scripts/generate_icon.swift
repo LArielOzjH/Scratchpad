@@ -84,6 +84,7 @@ func drawAppIcon(in ctx: CGContext, size: CGFloat) {
 
     ctx.saveGState()
     ctx.translateBy(x: 514, y: 514)
+    ctx.scaleBy(x: 1.20, y: 1.20)
     ctx.rotate(by: -45.0 * .pi / 180.0)
 
     // 3 sleek receding midnight-slate full capsules (L2 / depth cadence)
