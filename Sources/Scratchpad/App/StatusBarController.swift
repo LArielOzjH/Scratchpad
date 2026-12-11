@@ -60,19 +60,12 @@ public final class StatusBarController: NSObject {
         }
     }
 
-    public func updateDisplay(showCount: Bool, count: Int, hotkeyLabel: String, isPinned: Bool) {
+    public func updateDisplay(hotkeyLabel: String, isPinned: Bool) {
         self.currentHotkeyLabel = hotkeyLabel
         self.isPinned = isPinned
 
         guard let button = statusItem.button else { return }
-        if showCount && count > 0 {
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
-            ]
-            button.attributedTitle = NSAttributedString(string: " \(count)", attributes: attrs)
-        } else {
-            button.title = ""
-        }
+        button.title = ""
         button.toolTip = "Scratchpad (\(hotkeyLabel))"
     }
 

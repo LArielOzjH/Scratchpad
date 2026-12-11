@@ -8,6 +8,9 @@ public struct AppearanceView: View {
     @Bindable public var store: ScratchpadStore
     public let theme: ResolvedTheme
 
+    /// Read from the system each time Preferences opens (it can be changed in System Settings too).
+    @State private var loginState: LoginItem.State = LoginItem.state
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // Matching 36pt top bar on the outer frame
@@ -55,7 +58,7 @@ public struct AppearanceView: View {
 
                     formRow("Accent") {
                         AccentSwatchPicker(
-                            selection: normalizedAccent(store.config.accent),
+                            selection: store.config.accent,
                             theme: theme
                         ) { val in
                             store.updateConfig { $0.accent = val }
@@ -145,6 +148,29 @@ public struct AppearanceView: View {
 
                     rowDivider
 
+                    formRow("Launch at Login") {
+                        if loginState == .requiresApproval {
+                            Button {
+                                LoginItem.openSystemSettings()
+                            } label: {
+                                HStack(spacing: 3.5) {
+                                    Text("Allow in Settings")
+                                        .font(theme.font(size: 11))
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.system(size: 9, weight: .medium))
+                                }
+                                .foregroundStyle(theme.secondaryText)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            MiniSwitch(isOn: loginState == .enabled, theme: theme) { on in
+                                loginState = LoginItem.setEnabled(on)
+                            }
+                        }
+                    }
+
+                    rowDivider
+
                     formRow("Data") {
                         RevealFolderButton(theme: theme) {
                             store.onOpenDataFolder?()
@@ -157,16 +183,13 @@ public struct AppearanceView: View {
 
             Spacer(minLength: 0)
         }
+        .onAppear { loginState = LoginItem.state }
     }
 
     private func normalizedWidth(_ w: Double) -> Double {
         if w < 366 { return 340 }
         if w > 422 { return 452 }
         return 392
-    }
-
-    private func normalizedAccent(_ accent: AccentID) -> AccentID {
-        accent == .cobalt ? .indigo : accent
     }
 
     private func groupedCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
@@ -301,6 +324,37 @@ private struct AccentSwatchPicker: View {
                 .help(accent.displayName)
             }
         }
+    }
+}
+
+/// Compact boolean switch sized to sit beside the segmented pills (track uses the same
+/// neutral fill; the on-state is one of the few sanctioned places for the accent).
+private struct MiniSwitch: View {
+    let isOn: Bool
+    let theme: ResolvedTheme
+    let onChange: (Bool) -> Void
+
+    var body: some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.16)) { onChange(!isOn) }
+        } label: {
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule(style: .continuous)
+                    .fill(isOn
+                          ? theme.horizonGold
+                          : (theme.isDark ? Color.black.opacity(0.28) : Color.black.opacity(0.09)))
+                    .frame(width: 28, height: 16)
+                Circle()
+                    .fill(theme.isDark && !isOn ? Color.white.opacity(0.78) : Color.white)
+                    .shadow(color: Color.black.opacity(theme.isDark ? 0.3 : 0.14), radius: 1.2, x: 0, y: 0.5)
+                    .frame(width: 12, height: 12)
+                    .padding(.horizontal, 2)
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Launch at Login")
+        .accessibilityValue(isOn ? "On" : "Off")
     }
 }
 

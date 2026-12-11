@@ -232,8 +232,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
 
     private func syncStatusBar() {
         statusBar?.updateDisplay(
-            showCount: store.config.showMenuBarCount,
-            count: store.todayRemainingCount,
             hotkeyLabel: store.config.hotkeyPreset.displayName,
             isPinned: store.isPinned
         )

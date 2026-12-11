@@ -231,4 +231,93 @@ struct ScratchpadStoreTests {
         store.commitInsert()
         #expect(store.todayItems[0].displayTitle == "Parent Renamed Via Shift-R")
     }
+
+    @Test("External edits keep the open sub-page and an in-progress rename on target")
+    func externalEditPreservesContext() throws {
+        let (store, tmp) = makeIsolatedStore()
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        store.handleKey(KeyInput(character: "a"))
+        store.composerText = "Read Shen & Lipasti"
+        store.handleKey(KeyInput(keyCode: KeyInput.returnCode))
+        store.handleKey(KeyInput(character: "a"))
+        store.composerText = "Tomasulo notes"
+        store.handleKey(KeyInput(keyCode: KeyInput.returnCode))
+        store.rootCursor = 0
+        store.drillIntoFocused()
+        let parentID = try #require(store.activeParent?.id)
+
+        // Start renaming the parent, then an editor appends a task to today.md behind our back.
+        store.handleKey(KeyInput(character: "R"))
+        let ws = store.workspace
+        let disk = try String(contentsOf: ws.todayURL, encoding: .utf8)
+        try (disk + "- [ ] Added in Neovim\n").write(to: ws.todayURL, atomically: true, encoding: .utf8)
+        #expect(ws.hasExternalChanges())
+        store.reloadFromDisk(preserveUI: true)
+
+        #expect(store.activeParent?.id == parentID)
+        #expect(store.todayItems.count == 3)
+
+        store.composerText = "Read Shen & Lipasti (ch. 4)"
+        store.commitInsert()
+        #expect(store.todayItems.first(where: { $0.id == parentID })?.displayTitle == "Read Shen & Lipasti (ch. 4)")
+        // Both the external addition and our rename survive on disk.
+        let final = try String(contentsOf: ws.todayURL, encoding: .utf8)
+        #expect(final.contains("Added in Neovim"))
+        #expect(final.contains("(ch. 4)"))
+        #expect(!ws.hasExternalChanges())
+    }
+
+    @Test("Writing over an unloaded external edit keeps a copy in .conflicts")
+    func conflictBackup() throws {
+        let (store, tmp) = makeIsolatedStore()
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let ws = store.workspace
+
+        store.handleKey(KeyInput(character: "a"))
+        store.composerText = "Ours"
+        store.handleKey(KeyInput(keyCode: KeyInput.returnCode))
+
+        try "# Today\n\n- [ ] Theirs\n".write(to: ws.todayURL, atomically: true, encoding: .utf8)
+        // Mutate without reloading first (simulates the watcher not having fired yet).
+        store.handleKey(KeyInput(character: "x"))
+
+        let backups = try FileManager.default.contentsOfDirectory(at: ws.conflictsURL, includingPropertiesForKeys: nil)
+        #expect(backups.count == 1)
+        let saved = try String(contentsOf: backups[0], encoding: .utf8)
+        #expect(saved.contains("Theirs"))
+    }
+}
+
+@Suite("AppConfig migration")
+struct AppConfigMigrationTests {
+    @Test("Legacy keys are dropped, user values kept, cobalt maps to indigo")
+    func migratesLegacyConfig() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("scratchpad-cfg-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let ws = WorkspaceStore(rootURL: tmp)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        let legacy = """
+        {"accent":"cobalt","appearanceMode":"dark","density":"compact","fontStyle":"avenir",
+         "hotkeyPreset":"optionSpace","hotkeySummonPosition":"hudUpperCenter","markerStyle":"dot",
+         "panelOpacity":0.96,"panelWidth":452,"showMenuBarCount":true,"tagColors":{},"theme":"warmPaper"}
+        """
+        try legacy.write(to: ws.configURL, atomically: true, encoding: .utf8)
+
+        let cfg = ws.loadConfig()
+        #expect(cfg.accent == .indigo)
+        #expect(cfg.appearanceMode == .dark)
+        #expect(cfg.fontStyle == .avenir)
+        #expect(cfg.hotkeyPreset == .optionSpace)
+        #expect(cfg.hotkeySummonPosition == .hudUpperCenter)
+        #expect(cfg.panelWidth == 452)
+        #expect(cfg.schemaVersion == AppConfig.currentSchemaVersion)
+
+        let rewritten = try String(contentsOf: ws.configURL, encoding: .utf8)
+        for dead in ["theme", "density", "markerStyle", "panelOpacity", "tagColors", "showMenuBarCount", "cobalt"] {
+            #expect(!rewritten.contains(dead))
+        }
+        #expect(rewritten.contains("\"schemaVersion\" : 2"))
+    }
 }

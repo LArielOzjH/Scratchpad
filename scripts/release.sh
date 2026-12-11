@@ -20,6 +20,27 @@ TAP_REPO="homebrew-tap"
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
+# ---- Pre-flight guards -------------------------------------------------------
+fail() { echo "Error: $*" >&2; exit 1; }
+
+# Published versions are immutable: never move a tag or replace a released DMG
+# (Homebrew users who already fetched it would hit a checksum mismatch).
+if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null \
+   || git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1 \
+   || gh release view "$TAG" --repo "${OWNER}/${REPO}" >/dev/null 2>&1; then
+  fail "${TAG} already exists. Bump the version instead (e.g. $0 <next-version>)."
+fi
+
+[[ -z "$(git status --porcelain)" ]] || fail "working tree has uncommitted changes; commit them first."
+
+# Icon assets must be regenerated after any change to the generator (run: make icon).
+for asset in Assets/AppIcon.icns Assets/icon-hero.png; do
+  [[ -f "$asset" ]] || fail "$asset is missing; run 'make icon'."
+  [[ "$asset" -nt scripts/generate_icon.swift ]] \
+    || fail "$asset is older than scripts/generate_icon.swift; run 'make icon' and commit."
+done
+# ------------------------------------------------------------------------------
+
 echo "==> Running tests..."
 swift test
 
@@ -30,10 +51,8 @@ DMG_PATH="$ROOT_DIR/dist/Scratchpad-${VERSION}-universal.dmg"
 SHA256="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
 
 echo "==> Tagging and publishing GitHub Release ${TAG}..."
-if ! git rev-parse "$TAG" >/dev/null 2>&1; then
-  git tag -a "$TAG" -m "Scratchpad ${TAG}"
-fi
-git push origin HEAD --tags
+git tag -a "$TAG" -m "Scratchpad ${TAG}"
+git push origin HEAD "refs/tags/${TAG}"
 
 RELEASE_NOTES="Universal macOS build (Apple Silicon \`arm64\` + Intel \`x86_64\`, macOS 14.0+).
 
@@ -47,15 +66,10 @@ brew install --cask --no-quarantine scratchpad
 ### SHA-256
 \`${SHA256}\`"
 
-if gh release view "$TAG" --repo "${OWNER}/${REPO}" >/dev/null 2>&1; then
-  gh release upload "$TAG" "$DMG_PATH" --repo "${OWNER}/${REPO}" --clobber
-  gh release edit "$TAG" --repo "${OWNER}/${REPO}" --notes "$RELEASE_NOTES"
-else
-  gh release create "$TAG" "$DMG_PATH" \
-    --repo "${OWNER}/${REPO}" \
-    --title "Scratchpad ${TAG}" \
-    --notes "$RELEASE_NOTES"
-fi
+gh release create "$TAG" "$DMG_PATH" \
+  --repo "${OWNER}/${REPO}" \
+  --title "Scratchpad ${TAG}" \
+  --notes "$RELEASE_NOTES"
 
 echo "==> Updating ${OWNER}/${TAP_REPO} cask..."
 TMP_TAP="$(mktemp -d "${TMPDIR:-/tmp}/scratchpad-tap.XXXXXX")"

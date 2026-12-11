@@ -265,7 +265,7 @@ public struct ResolvedTheme {
             return isDark
                 ? Color(red: 0.890, green: 0.408, blue: 0.275) // #E36846
                 : Color(red: 0.800, green: 0.294, blue: 0.149) // #CC4B26
-        case .indigo, .cobalt:
+        case .indigo:
             // Quiet Indigo (Linear / Things 3 rational slate blue)
             return isDark
                 ? Color(red: 0.435, green: 0.569, blue: 0.910) // #6F91E8
@@ -311,9 +311,7 @@ public struct ResolvedTheme {
         font(size: 12, weight: .regular)
     }
 
-    public var rowVerticalPadding: CGFloat {
-        config.density == .compact ? 5.5 : 6.5
-    }
+    public var rowVerticalPadding: CGFloat { 6.5 }
 
     // MARK: - AppKit Font & Color Bridges (for deterministic AutoFocusTextField)
 

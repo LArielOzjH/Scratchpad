@@ -14,49 +14,26 @@ public enum AppearanceMode: String, Codable, CaseIterable, Sendable {
     }
 }
 
-public enum ThemeID: String, Codable, CaseIterable, Sendable {
-    case frostedNative
-    case warmPaper
-    case siliconDark
-    case nordFrost
-    case monochromeInk
-
-    public var displayName: String {
-        switch self {
-        case .frostedNative: return "Frosted Native"
-        case .warmPaper: return "Warm Paper"
-        case .siliconDark: return "Silicon Dark"
-        case .nordFrost: return "Nord Frost"
-        case .monochromeInk: return "Monochrome Ink"
-        }
-    }
-
-    public var subtitle: String {
-        switch self {
-        case .frostedNative: return "macOS vibrancy, adapts to Light/Dark"
-        case .warmPaper: return "Editorial cream notepad & ink"
-        case .siliconDark: return "Obsidian dark with crisp hairlines"
-        case .nordFrost: return "Calm slate blue developer theme"
-        case .monochromeInk: return "High-contrast Swiss minimal"
-        }
-    }
-}
-
 public enum AccentID: String, Codable, CaseIterable, Sendable {
     case amber
     case coral
     case indigo
     case teal
     case graphite
-    case cobalt
 
     public static let curated: [AccentID] = [.amber, .coral, .indigo, .teal, .graphite]
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        // Legacy `cobalt` (pre-v2) was a duplicate of Indigo.
+        self = AccentID(rawValue: raw) ?? (raw == "cobalt" ? .indigo : .amber)
+    }
 
     public var displayName: String {
         switch self {
         case .amber: return "Copper"
         case .coral: return "Vermilion"
-        case .indigo, .cobalt: return "Indigo"
+        case .indigo: return "Indigo"
         case .teal: return "Pine"
         case .graphite: return "Slate"
         }
@@ -87,27 +64,6 @@ public enum FontStyle: String, Codable, CaseIterable, Sendable {
             self = .avenir
         } else {
             self = .systemSans
-        }
-    }
-}
-
-public enum Density: String, Codable, CaseIterable, Sendable {
-    case compact
-    case comfortable
-
-    public var displayName: String {
-        rawValue.capitalized
-    }
-}
-
-public enum MarkerStyle: String, Codable, CaseIterable, Sendable {
-    case leftBar
-    case dot
-
-    public var displayName: String {
-        switch self {
-        case .leftBar: return "Left Bar"
-        case .dot: return "Color Dot"
         }
     }
 }
@@ -161,74 +117,54 @@ public enum HotKeyPreset: String, Codable, CaseIterable, Sendable {
 }
 
 public struct AppConfig: Codable, Equatable, Sendable {
+    /// Bump when fields are added/removed so older `config.json` files get rewritten cleanly.
+    public static let currentSchemaVersion = 2
+
+    public var schemaVersion: Int
     public var appearanceMode: AppearanceMode
-    public var theme: ThemeID
     public var accent: AccentID
     public var fontStyle: FontStyle
-    public var density: Density
-    public var markerStyle: MarkerStyle
-    public var showMenuBarCount: Bool
     public var hotkeySummonPosition: SummonPosition
     public var hotkeyPreset: HotKeyPreset
     public var panelWidth: Double
-    public var panelOpacity: Double
-    public var tagColors: [String: MarkerColor]
 
     public init(
         appearanceMode: AppearanceMode = .auto,
-        theme: ThemeID = .frostedNative,
         accent: AccentID = .amber,
         fontStyle: FontStyle = .systemSans,
-        density: Density = .comfortable,
-        markerStyle: MarkerStyle = .dot,
-        showMenuBarCount: Bool = false,
-        hotkeySummonPosition: SummonPosition = .hudUpperCenter,
+        hotkeySummonPosition: SummonPosition = .menuBarAnchored,
         hotkeyPreset: HotKeyPreset = .optionQuestion,
-        panelWidth: Double = 392,
-        panelOpacity: Double = 0.96,
-        tagColors: [String: MarkerColor] = [:]
+        panelWidth: Double = 392
     ) {
+        self.schemaVersion = Self.currentSchemaVersion
         self.appearanceMode = appearanceMode
-        self.theme = theme
         self.accent = accent
         self.fontStyle = fontStyle
-        self.density = density
-        self.markerStyle = markerStyle
-        self.showMenuBarCount = showMenuBarCount
         self.hotkeySummonPosition = hotkeySummonPosition
         self.hotkeyPreset = hotkeyPreset
         self.panelWidth = panelWidth
-        self.panelOpacity = panelOpacity
-        self.tagColors = tagColors
     }
 
+    /// Tolerant decoding: unknown legacy keys (`theme`, `density`, `markerStyle`, `panelOpacity`,
+    /// `tagColors`, `showMenuBarCount`) are ignored; missing keys fall back to defaults.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        appearanceMode = try c.decodeIfPresent(AppearanceMode.self, forKey: .appearanceMode) ?? .auto
-        theme = try c.decodeIfPresent(ThemeID.self, forKey: .theme) ?? .frostedNative
-        accent = try c.decodeIfPresent(AccentID.self, forKey: .accent) ?? .amber
-        fontStyle = try c.decodeIfPresent(FontStyle.self, forKey: .fontStyle) ?? .systemSans
-        density = try c.decodeIfPresent(Density.self, forKey: .density) ?? .comfortable
-        markerStyle = try c.decodeIfPresent(MarkerStyle.self, forKey: .markerStyle) ?? .dot
-        showMenuBarCount = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarCount) ?? false
-        hotkeySummonPosition = try c.decodeIfPresent(SummonPosition.self, forKey: .hotkeySummonPosition) ?? .hudUpperCenter
-        hotkeyPreset = try c.decodeIfPresent(HotKeyPreset.self, forKey: .hotkeyPreset) ?? .optionQuestion
-        panelWidth = try c.decodeIfPresent(Double.self, forKey: .panelWidth) ?? 316
-        panelOpacity = try c.decodeIfPresent(Double.self, forKey: .panelOpacity) ?? 0.96
-        tagColors = try c.decodeIfPresent([String: MarkerColor].self, forKey: .tagColors) ?? [:]
+        let defaults = AppConfig()
+        // Files written before versioning existed are treated as schema 1.
+        schemaVersion = (try? c.decodeIfPresent(Int.self, forKey: .schemaVersion)) ?? 1
+        appearanceMode = (try? c.decodeIfPresent(AppearanceMode.self, forKey: .appearanceMode)) ?? defaults.appearanceMode
+        accent = (try? c.decodeIfPresent(AccentID.self, forKey: .accent)) ?? defaults.accent
+        fontStyle = (try? c.decodeIfPresent(FontStyle.self, forKey: .fontStyle)) ?? defaults.fontStyle
+        hotkeySummonPosition = (try? c.decodeIfPresent(SummonPosition.self, forKey: .hotkeySummonPosition)) ?? defaults.hotkeySummonPosition
+        hotkeyPreset = (try? c.decodeIfPresent(HotKeyPreset.self, forKey: .hotkeyPreset)) ?? defaults.hotkeyPreset
+        panelWidth = (try? c.decodeIfPresent(Double.self, forKey: .panelWidth)) ?? defaults.panelWidth
     }
 
-    public func color(forTag tag: String) -> MarkerColor {
-        let key = tag.lowercased()
-        if let mapped = tagColors[key] {
-            return mapped
-        }
-        // Deterministic pleasant color for unmapped tags
-        let all = MarkerColor.allCases
-        var hash = 5381
-        for byte in key.utf8 {
-            hash = ((hash << 5) &+ hash) &+ Int(byte)
-        }
-        return all[abs(hash) % all.count]
+    public var needsMigration: Bool { schemaVersion < Self.currentSchemaVersion }
+
+    public func migrated() -> AppConfig {
+        var copy = self
+        copy.schemaVersion = Self.currentSchemaVersion
+        return copy
     }
 }

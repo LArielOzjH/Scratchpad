@@ -243,8 +243,15 @@ public final class ScratchpadStore {
 
     public func reloadFromDisk(preserveUI: Bool = false) {
         let loaded = workspace.loadAll()
-        todayItems = loaded.today
-        longTermItems = loaded.longTerm
+        if preserveUI {
+            // Parsing mints fresh UUIDs; carry the old ones over so the open sub-page,
+            // cursor, and any in-progress rename keep pointing at the same tasks.
+            todayItems = Self.reconcileIDs(new: loaded.today, old: todayItems)
+            longTermItems = Self.reconcileIDs(new: loaded.longTerm, old: longTermItems)
+        } else {
+            todayItems = loaded.today
+            longTermItems = loaded.longTerm
+        }
         config = loaded.config
 
         if !preserveUI {
@@ -262,8 +269,62 @@ public final class ScratchpadStore {
     }
 
     private func persistAll() {
-        try? workspace.saveToday(todayItems)
-        try? workspace.saveLongTerm(longTermItems)
+        let backups = [
+            try? workspace.saveToday(todayItems),
+            try? workspace.saveLongTerm(longTermItems)
+        ].compactMap { $0 }
+        if !backups.isEmpty {
+            showToast("Edited elsewhere too · copy kept in .conflicts")
+        }
+    }
+
+    /// Matches freshly parsed items to previous ones (exact text first, then same position)
+    /// and reuses their IDs. Unmatched items keep their new IDs.
+    static func reconcileIDs(new: [TodoItem], old: [TodoItem]) -> [TodoItem] {
+        var result = new
+        var usedOld = Set<Int>()
+        var matched = [Int?](repeating: nil, count: new.count)
+
+        for (i, item) in new.enumerated() {
+            if let j = old.indices.first(where: { !usedOld.contains($0) && old[$0].rawText == item.rawText }) {
+                matched[i] = j
+                usedOld.insert(j)
+            }
+        }
+        for i in new.indices where matched[i] == nil {
+            if i < old.count, !usedOld.contains(i) {
+                matched[i] = i
+                usedOld.insert(i)
+            }
+        }
+        for i in new.indices {
+            guard let j = matched[i] else { continue }
+            result[i].id = old[j].id
+            result[i].subTodos = reconcileSubIDs(new: new[i].subTodos, old: old[j].subTodos)
+        }
+        return result
+    }
+
+    private static func reconcileSubIDs(new: [SubTodo], old: [SubTodo]) -> [SubTodo] {
+        var result = new
+        var usedOld = Set<Int>()
+        var matched = [Int?](repeating: nil, count: new.count)
+        for (i, sub) in new.enumerated() {
+            if let j = old.indices.first(where: { !usedOld.contains($0) && old[$0].rawText == sub.rawText }) {
+                matched[i] = j
+                usedOld.insert(j)
+            }
+        }
+        for i in new.indices where matched[i] == nil {
+            if i < old.count, !usedOld.contains(i) {
+                matched[i] = i
+                usedOld.insert(i)
+            }
+        }
+        for i in new.indices {
+            if let j = matched[i] { result[i].id = old[j].id }
+        }
+        return result
     }
 
     public func updateConfig(_ mutate: (inout AppConfig) -> Void) {
@@ -389,7 +450,7 @@ public final class ScratchpadStore {
             let rows = max(1, filteredCommands.count)
             return min(480, max(350, 92 + Double(rows) * 46))
         case .appearance:
-            return 356
+            return 398
         case .cheatsheet:
             return 490
         case .normal, .insert, .filter, .noteEdit:
