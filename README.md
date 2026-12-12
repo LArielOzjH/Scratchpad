@@ -45,10 +45,10 @@ Inspired by **on-chip Scratchpad Memory (SPM)** in computer architecture and ult
 ## Highlights
 
 - **Featherweight Native macOS Utility (`~2.8 MB` Universal DMG)** — Pure Swift 6 + AppKit + SwiftUI, zero Dock icon (`LSUIElement`), native `NSPopover` Menu Bar summon (plus optional HUD Center mode), instant focus restoration to your previous app on `Esc`, and **zero Accessibility permissions** required (Carbon `RegisterEventHotKey`).
-- **Strict 1-Level Sub-Pages + `Tab` Inline Tree** — Press `Tab` at the root list to expand sub-tasks inline and navigate/toggle/rename them directly; press `Enter` or `l` to slide into a focused 1-level sub-page (sub-TODOs + Markdown notes) inside the same panel.
-- **Clean Link & Local File Chips** — Never clutters task titles with raw `https://` URLs or long paths. Automatically formats `[Label](url)`, arXiv/GitHub links, and local paths (including macOS paths with spaces) into clickable middle-truncated chips. Open via click or `gx`, reveal in Finder via `gf`, or drag-and-drop files straight from Finder.
+- **Strict 1-Level Sub-Pages + `Tab` Inline Tree** — Press `Tab` at the root list to expand sub-tasks inline and navigate/toggle/rename them directly; press `Enter` or `l` to slide into a focused 1-level sub-page with unified vertical focus (`j`/`k` walks Title → Note → Sub-tasks, single-click or `i`/`r`/`↵` edits in place with lossless auto-commit).
+- **Auto-Unfurl Papers, Multi-Link Picker & 120Hz Side Preview (`gp`)** — Pasting bare `arXiv`, `alphaXiv`, HuggingFace Papers, or web URLs automatically fetches and writes clean paper titles (with LaTeX cleanup) into Markdown and caches abstracts locally. Press `gx`/`gf` to open or pick (`1`–`9`) among multiple links, or press `gp` / hover to slide out a 120Hz Core Animation companion inspector card beside Scratchpad showing paper abstracts, code excerpts, or QuickLook PDF thumbnails.
 - **Vim Modal Engine + Chinese IME Protection** — Summons directly into `NORMAL` mode with deterministic AppKit text focus and full `hasMarkedText()` protection for Chinese/Japanese IME composition.
-- **Restrained Slate Craft** — Auto / Light / Dark synced onto native `NSPopover`, tonal header/footer bands, curated **SF Pro / Avenir** typography, and 5 restrained semantic accents (`Copper`, `Vermilion`, `Indigo`, `Pine`, `Slate`).
+- **Restrained Slate Craft** — Auto / Light / Dark synced onto native `NSPopover`, tonal header/footer bands, curated **SF Pro / Avenir** typography, calibrated ultra-light accent-tinted selection rows, and 5 restrained semantic accents (`Copper`, `Vermilion`, `Indigo`, `Pine`, `Slate`).
 
 ## Install
 
@@ -96,7 +96,8 @@ Download the latest Universal (`arm64` Apple Silicon + `x86_64` Intel, macOS 14.
 | | `J` / `K` or `⌥↓` / `⌥↑` | Reorder item |
 | **Memory** | `p` / `m` | Prefetch `Horizon ↔ Present` / Move `Present ↔ Horizon` |
 | | `z` | Fold / unfold completed items in `Present` |
-| **Tools** | `gx` / `gf` | Open attached link or file / Reveal file in Finder |
+| **Tools** | `gx` / `gf` | Open link or file (`1`–`9` picker if multiple) / Reveal file in Finder |
+| | `gp` | Toggle 120Hz side preview card (abstract, snippet, PDF thumbnail) |
 | | `/` · `⌘K` / `:` | Filter list · Command Palette |
 | | `⌘,` · `⌘⇧P` · `?` | Preferences · Pin on top · Keyboard Shortcuts |
 

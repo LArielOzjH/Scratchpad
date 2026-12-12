@@ -6,6 +6,8 @@ import SwiftUI
 public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var store: ScratchpadStore!
     private var presentation: PanelPresentationState!
+    private var hoverCoordinator: LinkHoverCoordinator!
+    private var previewController: LinkPreviewPanelController!
     private var popover: NSPopover!
     private var panel: FloatingPanel!
     private var statusBar: StatusBarController!
@@ -15,11 +17,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
     private var lastAppliedHotKey: HotKeyPreset?
     private var previousAppForPopover: NSRunningApplication?
     private var lastPopoverCloseTime: ContinuousClock.Instant?
+    private var lastSidePreviewRequest: SidePreviewRequest?
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         installEditMainMenu()
 
         store = ScratchpadStore()
+        hoverCoordinator = LinkHoverCoordinator(store: store)
+        previewController = LinkPreviewPanelController(store: store, hoverCoordinator: hoverCoordinator)
 
         let initialWidth = CGFloat(store.config.panelWidth)
         let initialHeight = CGFloat(store.desiredPanelHeight)
@@ -36,10 +41,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         let popoverRootView = RootContainerView(
             store: store,
             presentation: presentation,
-            isHostedInPopover: true
-        ) { [weak self] newHeight in
-            self?.syncPopoverSize(height: newHeight)
-        }
+            hoverCoordinator: hoverCoordinator,
+            isHostedInPopover: true,
+            onDesiredHeightChanged: { [weak self] newHeight in
+                self?.syncPopoverSize(height: newHeight)
+            },
+            onSyncSidePreview: { [weak self] req in
+                self?.syncSidePreview(req)
+            }
+        )
         let popoverController = NSHostingController(rootView: popoverRootView)
         popoverController.sizingOptions = []
         popoverController.view.wantsLayer = true
@@ -56,11 +66,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         let hudRootView = RootContainerView(
             store: store,
             presentation: presentation,
-            isHostedInPopover: false
-        ) { [weak self] newHeight in
-            guard let self, self.panel.isVisible else { return }
-            self.panel.updateCardSize(height: newHeight, animated: true)
-        }
+            hoverCoordinator: hoverCoordinator,
+            isHostedInPopover: false,
+            onDesiredHeightChanged: { [weak self] newHeight in
+                guard let self, self.panel.isVisible else { return }
+                self.panel.updateCardSize(height: newHeight, animated: true)
+            },
+            onSyncSidePreview: { [weak self] req in
+                self?.syncSidePreview(req)
+            }
+        )
         let hostingView = StageHostingView(rootView: hudRootView)
         hostingView.sizingOptions = []
         hostingView.cardHitRectProvider = { [weak self] view in
@@ -69,6 +84,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         hostingView.onClickOutsideCard = { [weak self] in
             guard let self else { return }
             if !self.store.isPinned {
+                self.hideSidePreview(animated: false)
                 self.panel.dismiss(restorePreviousApp: false)
             }
         }
@@ -77,6 +93,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         panel.onResignKeyAutoDismiss = { [weak self] in
             guard let self else { return }
             if !self.store.isPinned {
+                self.hideSidePreview(animated: false)
                 self.panel.dismiss(restorePreviousApp: false)
             }
         }
@@ -135,9 +152,70 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         statusBar?.setHighlighted(true)
     }
 
+    public func popoverWillClose(_ notification: Notification) {
+        store?.flushPendingNavigation()
+        hideSidePreview(animated: false)
+    }
+
     public func popoverDidClose(_ notification: Notification) {
+        store?.flushPendingNavigation()
+        hideSidePreview(animated: false)
+        store.commitActiveEditIfNeeded()
         lastPopoverCloseTime = ContinuousClock.now
         statusBar?.setHighlighted(false)
+    }
+
+    // MARK: - Companion Side Preview Panel
+
+    private func syncSidePreview(_ request: SidePreviewRequest?) {
+        lastSidePreviewRequest = request
+        guard let request else {
+            previewController?.hide(animated: true)
+            return
+        }
+
+        guard let (hostWindow, hostCardScreenRect, preferLeft) = activeHostCardScreenAnchor() else {
+            previewController?.hide(animated: false)
+            return
+        }
+
+        previewController?.sync(
+            token: request.token,
+            isKeyboardMode: request.isKeyboardMode,
+            siblingIndex: request.siblingIndex,
+            siblingCount: request.siblingCount,
+            hostWindow: hostWindow,
+            hostCardScreenRect: hostCardScreenRect,
+            preferLeft: preferLeft
+        )
+    }
+
+    private func hideSidePreview(animated: Bool) {
+        lastSidePreviewRequest = nil
+        hoverCoordinator?.clearHover()
+        store?.keyboardPreviewLink = nil
+        previewController?.hide(animated: animated)
+    }
+
+    private func activeHostCardScreenAnchor() -> (NSWindow, NSRect, Bool)? {
+        if popover.isShown,
+           let contentView = popover.contentViewController?.view,
+           let popWindow = contentView.window,
+           popWindow.isVisible {
+            let visibleCardRect = contentView.safeAreaRect.width > 50 ? contentView.safeAreaRect : contentView.bounds
+            let screenRect = popWindow.convertToScreen(contentView.convert(visibleCardRect, to: nil))
+            let visibleMidX = (popWindow.screen ?? NSScreen.main)?.visibleFrame.midX ?? 720
+            let preferLeft = screenRect.midX >= visibleMidX
+            return (popWindow, screenRect, preferLeft)
+        }
+
+        if panel.isVisible, !panel.isDismissing, let contentView = panel.contentView {
+            let cardRect = panel.cardHitRect(in: contentView)
+            let screenRect = panel.convertToScreen(contentView.convert(cardRect, to: nil))
+            return (panel, screenRect, false)
+        }
+
+        return nil
     }
 
     // MARK: - Callbacks & Config Sync
@@ -181,6 +259,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         store.onConfigChanged = { [weak self] config in
             self?.applyConfig(config)
         }
+
+        // Choreographed 2-stage exit: when navigating back / switching horizons while a side preview
+        // card is visible, tuck the card smoothly behind Scratchpad first (180ms, matching CA close) before resizing.
+        store.navigationRetractDelayMs = 180
+        store.hasVisibleSidePreview = { [weak self] in
+            self?.previewController?.isShown == true
+        }
+        store.onRetractSidePreviewForNavigation = { [weak self] in
+            self?.hoverCoordinator?.clearHover()
+            self?.previewController?.hide(animated: true)
+        }
     }
 
     private func applyConfig(_ config: AppConfig) {
@@ -192,9 +281,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
             }
         }()
 
-        // Sync appearance onto both native NSPopover (including arrow & glass) and HUD NSPanel
+        // Sync appearance onto native NSPopover, HUD NSPanel, and side preview panel
         popover.appearance = appearance
         panel.appearance = appearance
+        previewController?.applyAppearance(appearance)
 
         if lastAppliedHotKey != config.hotkeyPreset {
             lastAppliedHotKey = config.hotkeyPreset
@@ -227,6 +317,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         if abs(popover.contentSize.width - targetW) > 0.5
             || abs(popover.contentSize.height - targetH) > 0.5 {
             popover.contentSize = NSSize(width: targetW, height: targetH)
+            if let activeReq = lastSidePreviewRequest {
+                DispatchQueue.main.async { [weak self] in
+                    self?.syncSidePreview(activeReq)
+                }
+            }
         }
     }
 
@@ -301,6 +396,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
     }
 
     private func closePopover(restorePreviousApp: Bool) {
+        hideSidePreview(animated: false)
         let appToRestore = restorePreviousApp ? previousAppForPopover : nil
         previousAppForPopover = nil
 
@@ -337,6 +433,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
     }
 
     private func dismissActiveHost(restorePreviousApp: Bool) {
+        store.flushPendingNavigation()
+        hideSidePreview(animated: false)
+        store.commitActiveEditIfNeeded()
         if popover.isShown {
             closePopover(restorePreviousApp: restorePreviousApp)
         } else if panel.isVisible {

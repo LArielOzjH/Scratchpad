@@ -1,3 +1,4 @@
+import AppKit
 import ScratchpadCore
 import SwiftUI
 
@@ -117,8 +118,8 @@ public struct TaskListView: View {
             .onChange(of: store.rootCursor) { _, newIdx in
                 let currentRows = store.rootRows
                 if newIdx >= 0 && newIdx < currentRows.count {
-                    withAnimation(.easeOut(duration: 0.10)) {
-                        proxy.scrollTo(currentRows[newIdx].id, anchor: .center)
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        proxy.scrollTo(currentRows[newIdx].id, anchor: nil)
                     }
                 }
             }
@@ -200,6 +201,7 @@ private struct CompletedDrawerBar: View {
                 .foregroundStyle(isHovered ? theme.secondaryText : theme.mutedText)
             }
             .buttonStyle(.plain)
+            .help(isExpanded ? "Hide completed (z)" : "Show completed (z)")
 
             Spacer()
 
@@ -233,7 +235,13 @@ private struct InlineSubRowView: View {
     let onTogglePrefetch: () -> Void
     let onDelete: () -> Void
 
+    @Environment(LinkHoverCoordinator.self) private var hoverCoordinator: LinkHoverCoordinator?
     @State private var isHovered = false
+
+    private var singleBareLink: LinkToken? {
+        let parsed = sub.parsed
+        return (parsed.isBareLinkOnly && parsed.links.count == 1) ? parsed.links.first : nil
+    }
 
     var body: some View {
         HStack(alignment: .center, spacing: 8.5) {
@@ -256,22 +264,42 @@ private struct InlineSubRowView: View {
             .buttonStyle(.plain)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(sub.displayTitle)
-                    .font(theme.font(size: 12))
-                    .foregroundStyle(sub.isDone ? theme.mutedText : theme.secondaryText)
-                    .strikethrough(sub.isDone, color: theme.mutedText)
-                    .lineLimit(2)
+                if let bare = singleBareLink {
+                    HStack(spacing: 4.5) {
+                        Image(systemName: bare.kind == .file ? "doc.text" : "arrow.up.right")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(theme.horizonGold.opacity(sub.isDone ? 0.45 : 0.88))
+                        Text(sub.displayTitle)
+                            .font(theme.font(size: 12))
+                            .foregroundStyle(sub.isDone ? theme.mutedText : theme.secondaryText)
+                            .strikethrough(sub.isDone, color: theme.mutedText)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if store.loadingMetadataTargets.contains(bare.target) {
+                            Text("Fetching…")
+                                .font(theme.font(size: 9.5))
+                                .foregroundStyle(theme.mutedText)
+                        }
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Text(sub.displayTitle)
+                        .font(theme.font(size: 12))
+                        .foregroundStyle(sub.isDone ? theme.mutedText : theme.secondaryText)
+                        .strikethrough(sub.isDone, color: theme.mutedText)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
-                if !sub.links.isEmpty {
-                    ChipFlowLayout(spacing: 5, lineSpacing: 3) {
-                        ForEach(sub.links) { link in
-                            LinkChipView(
-                                token: link,
-                                theme: theme,
-                                onOpen: { store.onOpenLink?($0) },
-                                onRevealFile: { store.onRevealFile?($0) }
-                            )
+                    if !sub.links.isEmpty {
+                        ChipFlowLayout(spacing: 5, lineSpacing: 3) {
+                            ForEach(sub.links) { link in
+                                LinkChipView(
+                                    token: link,
+                                    theme: theme,
+                                    onOpen: { store.onOpenLink?($0) },
+                                    onRevealFile: { store.onRevealFile?($0) }
+                                )
+                            }
                         }
                     }
                 }
@@ -294,9 +322,24 @@ private struct InlineSubRowView: View {
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { onDrillIn() }
         .onTapGesture(count: 1) { onSelect() }
-        .onHover { isHovered = $0 }
+        .onHover { inside in
+            isHovered = inside
+            if let bare = singleBareLink {
+                hoverCoordinator?.handleHover(inside, token: bare)
+            }
+        }
         .contextMenu {
             Button("Edit Title") { onEdit() }
+            if TaskTextParser.bareWebURLToUnfurl(in: sub.rawText) != nil {
+                Button("Fetch Title") {
+                    store.fetchTitleForSubTodo(parentID: parent.id, subID: sub.id, horizon: parentHorizon)
+                }
+            }
+            if let firstLink = sub.links.first {
+                Button(firstLink.kind == .file ? "Open File" : "Open Link") {
+                    store.onOpenLink?(firstLink)
+                }
+            }
             Button(sub.isDone ? "Mark Undone" : "Mark Done") { onToggleDone() }
             Button("Open Parent Sub-Page") { onDrillIn() }
             if parentHorizon == .longTerm {
@@ -322,7 +365,22 @@ private struct TaskRowView: View {
     let onEdit: () -> Void
     let onDelete: () -> Void
 
+    @Environment(LinkHoverCoordinator.self) private var hoverCoordinator: LinkHoverCoordinator?
     @State private var isHovered = false
+
+    private var singleBareLink: LinkToken? {
+        let parsed = row.parsed
+        return (parsed.isBareLinkOnly && parsed.links.count == 1) ? parsed.links.first : nil
+    }
+
+    private var canFetchBareTitle: Bool {
+        switch row {
+        case .native(let item, _), .prefetchedParent(let item):
+            return TaskTextParser.bareWebURLToUnfurl(in: item.rawText) != nil
+        case .prefetchedSub(_, let sub), .inlineSub(_, _, let sub):
+            return TaskTextParser.bareWebURLToUnfurl(in: sub.rawText) != nil
+        }
+    }
 
     private var parentItemIfAny: TodoItem? {
         switch row {
@@ -376,12 +434,32 @@ private struct TaskRowView: View {
 
             // Pure single-column text
             VStack(alignment: .leading, spacing: 2) {
-                Text(row.displayTitle)
-                    .font(theme.titleFont)
-                    .foregroundStyle(row.isDone ? theme.mutedText : theme.primaryText)
-                    .strikethrough(row.isDone, color: theme.mutedText)
-                    .lineLimit(2)
+                if let bare = singleBareLink {
+                    HStack(spacing: 5) {
+                        Image(systemName: bare.kind == .file ? "doc.text" : "arrow.up.right")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(theme.horizonGold.opacity(row.isDone ? 0.45 : 0.88))
+                        Text(row.displayTitle)
+                            .font(theme.titleFont)
+                            .foregroundStyle(row.isDone ? theme.mutedText : theme.primaryText)
+                            .strikethrough(row.isDone, color: theme.mutedText)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if store.loadingMetadataTargets.contains(bare.target) {
+                            Text("Fetching…")
+                                .font(theme.font(size: 10))
+                                .foregroundStyle(theme.mutedText)
+                        }
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Text(row.displayTitle)
+                        .font(theme.titleFont)
+                        .foregroundStyle(row.isDone ? theme.mutedText : theme.primaryText)
+                        .strikethrough(row.isDone, color: theme.mutedText)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
 
                 if let parentTitle = prefetchedParentLabel {
                     HStack(spacing: 4.5) {
@@ -395,7 +473,7 @@ private struct TaskRowView: View {
                     }
                 }
 
-                if !visibleLinks.isEmpty {
+                if singleBareLink == nil && !visibleLinks.isEmpty {
                     ChipFlowLayout(spacing: 5, lineSpacing: 3) {
                         ForEach(visibleLinks) { link in
                             LinkChipView(
@@ -448,9 +526,28 @@ private struct TaskRowView: View {
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { onDrillIn() }
         .onTapGesture(count: 1) { onSelect() }
-        .onHover { isHovered = $0 }
+        .onHover { inside in
+            isHovered = inside
+            if let bare = singleBareLink {
+                hoverCoordinator?.handleHover(inside, token: bare)
+            }
+        }
         .contextMenu {
             Button("Edit Title") { onEdit() }
+            if canFetchBareTitle {
+                Button("Fetch Title") {
+                    switch row {
+                    case .native(let item, let h):
+                        store.fetchTitleForRootItem(id: item.id, horizon: h)
+                    case .prefetchedParent(let item):
+                        store.fetchTitleForRootItem(id: item.id, horizon: .longTerm)
+                    case .prefetchedSub(let parent, let sub):
+                        store.fetchTitleForSubTodo(parentID: parent.id, subID: sub.id, horizon: .longTerm)
+                    case .inlineSub(let parent, let h, let sub):
+                        store.fetchTitleForSubTodo(parentID: parent.id, subID: sub.id, horizon: h)
+                    }
+                }
+            }
             Button("Open Sub-Page") { onDrillIn() }
             Button(row.isDone ? "Mark Undone" : "Mark Done") { onToggleDone() }
             if store.horizon == .longTerm || row.isPrefetched {

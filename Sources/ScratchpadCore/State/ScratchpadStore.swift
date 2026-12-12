@@ -11,11 +11,56 @@ public struct ParentRef: Equatable, Hashable, Sendable {
     }
 }
 
+/// Unified vertical cursor inside a 1-level Sub-Page:
+/// `j`/`k` and `↑`/`↓` walk seamlessly across Title → Note → Sub-tasks,
+/// so `i`/`r`/`↵` always edit whichever region is currently focused.
+public enum SubPageFocus: Equatable, Hashable, Sendable {
+    case title
+    case note
+    case subTodo(Int)
+
+    public var subTodoIndex: Int? {
+        if case .subTodo(let idx) = self { return idx }
+        return nil
+    }
+}
+
 public enum InsertTarget: Equatable, Sendable {
     case newRoot(horizon: Horizon, index: Int)
     case editRoot(itemID: UUID, horizon: Horizon)
     case newSub(parentID: UUID, horizon: Horizon, index: Int)
     case editSub(parentID: UUID, subID: UUID, horizon: Horizon)
+}
+
+public enum LinkAction: Equatable, Sendable {
+    case open
+    case reveal
+
+    public var heading: String {
+        switch self {
+        case .open: return "Open Link"
+        case .reveal: return "Reveal in Finder"
+        }
+    }
+}
+
+public struct LinkPickerState: Equatable, Sendable {
+    public let action: LinkAction
+    public let links: [LinkToken]
+    public var cursor: Int
+    public var showPreview: Bool
+
+    public init(action: LinkAction, links: [LinkToken], cursor: Int = 0, showPreview: Bool = false) {
+        self.action = action
+        self.links = links
+        self.cursor = cursor
+        self.showPreview = showPreview
+    }
+
+    public var selectedLink: LinkToken? {
+        guard cursor >= 0, cursor < links.count else { return nil }
+        return links[cursor]
+    }
 }
 
 public enum VimMode: Equatable, Sendable {
@@ -24,6 +69,7 @@ public enum VimMode: Equatable, Sendable {
     case filter
     case noteEdit
     case commandPalette
+    case linkPicker
     case appearance
     case cheatsheet
 
@@ -34,6 +80,7 @@ public enum VimMode: Equatable, Sendable {
         case .filter: return "FILTER"
         case .noteEdit: return "NOTE"
         case .commandPalette: return "CMD"
+        case .linkPicker: return "LINK"
         case .appearance: return "STYLE"
         case .cheatsheet: return "KEYS"
         }
@@ -43,7 +90,7 @@ public enum VimMode: Equatable, Sendable {
         switch self {
         case .insert, .filter, .noteEdit, .commandPalette:
             return true
-        case .normal, .appearance, .cheatsheet:
+        case .normal, .linkPicker, .appearance, .cheatsheet:
             return false
         }
     }
@@ -194,7 +241,7 @@ public final class ScratchpadStore {
     public var activeParent: ParentRef? = nil
 
     public var rootCursor: Int = 0
-    public var subCursor: Int = 0
+    public var subPageFocus: SubPageFocus = .title
     public var expandedInlineIDs: Set<UUID> = []
     public var showCompletedInPresent: Bool = false
 
@@ -203,6 +250,11 @@ public final class ScratchpadStore {
     public var noteEditorText: String = ""
     public var commandQuery: String = ""
     public var commandCursor: Int = 0
+    public var linkPickerState: LinkPickerState? = nil
+    public var keyboardPreviewLink: LinkToken? = nil
+    public var keyboardPreviewIndex: Int = 0
+    public var linkMetadataCache: [String: LinkPreviewMetadata] = [:]
+    public var loadingMetadataTargets: Set<String> = []
     public var cheatsheetScrollCommand: ScrollCommand? = nil
 
     public var pendingChord: Character? = nil
@@ -218,17 +270,48 @@ public final class ScratchpadStore {
     public var onOpenDataFolder: (() -> Void)?
     public var onQuit: (() -> Void)?
 
+    /// Optional choreography hooks wired by AppDelegate so returning from a Sub-Page (or switching
+    /// horizon / drilling in) cleanly retracts an open side preview card before Scratchpad resizes.
+    /// Defaults to `0` so headless unit tests stay synchronous unless explicitly testing choreography.
+    public var navigationRetractDelayMs: UInt64 = 0
+    public var hasVisibleSidePreview: (() -> Bool)?
+    public var onRetractSidePreviewForNavigation: (() -> Void)?
+
     public let workspace: WorkspaceStore
+    public let metadataFetcher: LinkMetadataFetcher
+    public var autoUnfurlLinks: Bool
+    /// Optional test/override hook for deterministic offline metadata resolution.
+    public var metadataResolverOverride: (@Sendable (LinkToken) async -> LinkPreviewMetadata?)?
 
     private var undoStack: [StateSnapshot] = []
     private var redoStack: [StateSnapshot] = []
     private let maxUndoDepth = 50
     private var toastClearTask: Task<Void, Never>?
     private var chordClearTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingNavigationTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingNavigationAction: (() -> Void)?
 
-    public init(workspace: WorkspaceStore = WorkspaceStore(), startWatching: Bool = true) {
+    public init(
+        workspace: WorkspaceStore = WorkspaceStore(),
+        startWatching: Bool = true,
+        autoUnfurlLinks: Bool = true
+    ) {
         self.workspace = workspace
+        self.autoUnfurlLinks = autoUnfurlLinks
+        self.metadataFetcher = LinkMetadataFetcher(
+            cacheURL: workspace.rootURL.appendingPathComponent(".link-cache.json")
+        )
         reloadFromDisk()
+
+        Task { [weak self] in
+            guard let self else { return }
+            let diskCache = await self.metadataFetcher.allCachedMetadata()
+            if !diskCache.isEmpty {
+                for (k, v) in diskCache where self.linkMetadataCache[k] == nil {
+                    self.linkMetadataCache[k] = v
+                }
+            }
+        }
 
         if startWatching {
             workspace.startWatching { [weak self] in
@@ -256,7 +339,7 @@ public final class ScratchpadStore {
 
         if !preserveUI {
             rootCursor = 0
-            subCursor = 0
+            subPageFocus = .title
             activeParent = nil
         } else {
             // Re-anchor activeParent if still present; otherwise pop cleanly
@@ -449,6 +532,9 @@ public final class ScratchpadStore {
         case .commandPalette:
             let rows = max(1, filteredCommands.count)
             return min(480, max(350, 92 + Double(rows) * 46))
+        case .linkPicker:
+            let count = max(1, linkPickerState?.links.count ?? 1)
+            return min(460, max(260, 96 + Double(count) * 46))
         case .appearance:
             return 398
         case .cheatsheet:
@@ -500,14 +586,30 @@ public final class ScratchpadStore {
 
     // MARK: - Panel Lifecycle
 
+    /// Commits any in-progress inline edit or note edit cleanly so switching focus
+    /// or closing the popover never loses typed text.
+    public func commitActiveEditIfNeeded() {
+        switch mode {
+        case .noteEdit:
+            commitNoteEdit()
+        case .insert:
+            commitInsert(continueAdding: false)
+        default:
+            break
+        }
+    }
+
     public func onPanelSummoned() {
+        flushPendingNavigation()
         // Ensure crisp NORMAL mode entry when summoned
         pendingChord = nil
+        keyboardPreviewLink = nil
+        linkPickerState = nil
         if case .insert = mode {
-            cancelInsert()
+            commitInsert(continueAdding: false)
         } else if mode == .noteEdit {
             commitNoteEdit()
-        } else if mode == .commandPalette || mode == .appearance || mode == .cheatsheet {
+        } else if mode == .commandPalette || mode == .linkPicker || mode == .appearance || mode == .cheatsheet {
             mode = .normal
         }
         clampCursors()
@@ -518,6 +620,10 @@ public final class ScratchpadStore {
     /// Returns `true` if the key event was handled by the Vim engine; `false` to pass through to native text input.
     @discardableResult
     public func handleKey(_ input: KeyInput) -> Bool {
+        // Fast-typist safety: if a staged preview-retract navigation (e.g. `←` -> pop) is in flight,
+        // complete it immediately before handling the follow-up key so zero keystrokes are ever dropped.
+        flushPendingNavigation()
+
         // Global in-panel shortcuts (work regardless of mode)
         if input.isCommand && !input.isControl && !input.isOption {
             let lower = input.character.lowercased()
@@ -535,7 +641,7 @@ public final class ScratchpadStore {
             }
             if lower == "f" && !input.isShift {
                 if activeParent != nil {
-                    popSubPage()
+                    popSubPage(immediate: true)
                 }
                 mode = .filter
                 return true
@@ -602,6 +708,9 @@ public final class ScratchpadStore {
                 return true
             }
             return false
+
+        case .linkPicker:
+            return handleLinkPickerKey(input)
 
         case .appearance:
             return true
@@ -671,10 +780,18 @@ public final class ScratchpadStore {
             commandQuery = ""
             mode = .normal
             return true
+        case .linkPicker:
+            linkPickerState = nil
+            mode = .normal
+            return true
         case .appearance, .cheatsheet:
             mode = .normal
             return true
         case .normal:
+            if keyboardPreviewLink != nil {
+                keyboardPreviewLink = nil
+                return true
+            }
             if activeParent != nil {
                 popSubPage()
                 return true
@@ -722,6 +839,9 @@ public final class ScratchpadStore {
             case ("g", "f"):
                 revealFocusedFile()
                 return true
+            case ("g", "p"):
+                toggleKeyboardPreview()
+                return true
             case ("d", "d"):
                 deleteFocused()
                 return true
@@ -739,7 +859,19 @@ public final class ScratchpadStore {
         case KeyInput.upArrowCode:
             moveCursor(delta: -1)
             return true
-        case KeyInput.returnCode, KeyInput.enterCode, KeyInput.rightArrowCode:
+        case KeyInput.returnCode, KeyInput.enterCode:
+            if let previewed = keyboardPreviewLink {
+                executeLinkAction(.open, token: previewed)
+                keyboardPreviewLink = nil
+                return true
+            }
+            if activeParent == nil {
+                drillIntoFocused()
+            } else {
+                beginEditFocused()
+            }
+            return true
+        case KeyInput.rightArrowCode:
             if activeParent == nil {
                 drillIntoFocused()
             }
@@ -750,6 +882,10 @@ public final class ScratchpadStore {
             }
             return true
         case KeyInput.tabCode:
+            if keyboardPreviewLink != nil {
+                cycleKeyboardPreviewLink()
+                return true
+            }
             if activeParent == nil {
                 toggleInlinePreviewForFocused()
             }
@@ -838,7 +974,7 @@ public final class ScratchpadStore {
             return true
         case "/":
             if activeParent != nil {
-                popSubPage()
+                popSubPage(immediate: true)
             }
             mode = .filter
             return true
@@ -856,39 +992,106 @@ public final class ScratchpadStore {
 
     // MARK: - Navigation & Horizon
 
-    public func switchHorizon(_ target: Horizon) {
-        activeParent = nil
-        horizon = target
-        mode = .normal
-        clampCursors()
+    private var shouldStagePreviewRetractBeforeNavigation: Bool {
+        guard navigationRetractDelayMs > 0 else { return false }
+        return keyboardPreviewLink != nil || (hasVisibleSidePreview?() == true)
+    }
+
+    /// Completes any deferred post-retract navigation immediately (fast-typist or dismiss safety).
+    public func flushPendingNavigation() {
+        pendingNavigationTask?.cancel()
+        pendingNavigationTask = nil
+        if let action = pendingNavigationAction {
+            pendingNavigationAction = nil
+            action()
+        }
+    }
+
+    private func performAfterPreviewRetract(immediate: Bool = false, _ action: @escaping () -> Void) {
+        flushPendingNavigation()
+        guard !immediate && shouldStagePreviewRetractBeforeNavigation else {
+            keyboardPreviewLink = nil
+            onRetractSidePreviewForNavigation?()
+            action()
+            return
+        }
+
+        // Stage 1 (T = 0ms): Immediately tuck the side preview back behind Scratchpad at 120fps
+        // without contending against Scratchpad's own view transition or NSPopover height resize.
+        keyboardPreviewLink = nil
+        onRetractSidePreviewForNavigation?()
+
+        let delayMs = navigationRetractDelayMs
+        pendingNavigationAction = action
+        pendingNavigationTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard !Task.isCancelled, let self else { return }
+            self.pendingNavigationTask = nil
+            if let pending = self.pendingNavigationAction {
+                self.pendingNavigationAction = nil
+                pending()
+            }
+        }
+    }
+
+    public func switchHorizon(_ target: Horizon, immediate: Bool = false) {
+        performAfterPreviewRetract(immediate: immediate) { [weak self] in
+            guard let self else { return }
+            self.activeParent = nil
+            self.keyboardPreviewLink = nil
+            self.horizon = target
+            self.mode = .normal
+            self.clampCursors()
+        }
     }
 
     public func moveCursor(delta: Int) {
         if activeParent != nil {
-            let count = activeSubTodos.count
-            guard count > 0 else { subCursor = 0; return }
-            subCursor = max(0, min(count - 1, subCursor + delta))
+            let slots = subPageFocusSlots
+            guard !slots.isEmpty else { subPageFocus = .title; return }
+            let currentIdx = slots.firstIndex(of: subPageFocus) ?? 0
+            let nextIdx = max(0, min(slots.count - 1, currentIdx + delta))
+            subPageFocus = slots[nextIdx]
         } else {
             let count = rootRows.count
             guard count > 0 else { rootCursor = 0; return }
             rootCursor = max(0, min(count - 1, rootCursor + delta))
         }
+        syncKeyboardPreviewIfActive()
     }
 
     public func jumpToTop() {
         if activeParent != nil {
-            subCursor = 0
+            subPageFocus = .title
         } else {
             rootCursor = 0
         }
+        syncKeyboardPreviewIfActive()
     }
 
     public func jumpToBottom() {
         if activeParent != nil {
-            subCursor = max(0, activeSubTodos.count - 1)
+            let count = activeSubTodos.count
+            subPageFocus = count > 0 ? .subTodo(count - 1) : .note
         } else {
             rootCursor = max(0, rootRows.count - 1)
         }
+        syncKeyboardPreviewIfActive()
+    }
+
+    private var subPageFocusSlots: [SubPageFocus] {
+        var slots: [SubPageFocus] = [.title, .note]
+        for idx in activeSubTodos.indices {
+            slots.append(.subTodo(idx))
+        }
+        return slots
+    }
+
+    public func selectSubPageFocus(_ focus: SubPageFocus) {
+        commitActiveEditIfNeeded()
+        subPageFocus = focus
+        mode = .normal
+        clampCursors()
     }
 
     public func drillIntoFocused() {
@@ -897,28 +1100,38 @@ public final class ScratchpadStore {
         drillInto(row: rows[rootCursor])
     }
 
-    public func drillInto(row: RootRow) {
-        switch row {
-        case .native(let item, let h):
-            activeParent = ParentRef(id: item.id, horizon: h)
-            subCursor = 0
-        case .prefetchedParent(let item):
-            activeParent = ParentRef(id: item.id, horizon: .longTerm)
-            subCursor = 0
-        case .prefetchedSub(let parent, let sub):
-            activeParent = ParentRef(id: parent.id, horizon: .longTerm)
-            subCursor = parent.subTodos.firstIndex(where: { $0.id == sub.id }) ?? 0
-        case .inlineSub(let parent, let h, let sub):
-            activeParent = ParentRef(id: parent.id, horizon: h)
-            subCursor = parent.subTodos.firstIndex(where: { $0.id == sub.id }) ?? 0
+    public func drillInto(row: RootRow, immediate: Bool = false) {
+        performAfterPreviewRetract(immediate: immediate) { [weak self] in
+            guard let self else { return }
+            switch row {
+            case .native(let item, let h):
+                self.activeParent = ParentRef(id: item.id, horizon: h)
+                self.subPageFocus = item.subTodos.isEmpty ? .title : .subTodo(0)
+            case .prefetchedParent(let item):
+                self.activeParent = ParentRef(id: item.id, horizon: .longTerm)
+                self.subPageFocus = item.subTodos.isEmpty ? .title : .subTodo(0)
+            case .prefetchedSub(let parent, let sub):
+                self.activeParent = ParentRef(id: parent.id, horizon: .longTerm)
+                let idx = parent.subTodos.firstIndex(where: { $0.id == sub.id }) ?? 0
+                self.subPageFocus = parent.subTodos.isEmpty ? .title : .subTodo(idx)
+            case .inlineSub(let parent, let h, let sub):
+                self.activeParent = ParentRef(id: parent.id, horizon: h)
+                let idx = parent.subTodos.firstIndex(where: { $0.id == sub.id }) ?? 0
+                self.subPageFocus = parent.subTodos.isEmpty ? .title : .subTodo(idx)
+            }
+            self.mode = .normal
         }
-        mode = .normal
     }
 
-    public func popSubPage() {
-        activeParent = nil
-        mode = .normal
-        clampCursors()
+    public func popSubPage(immediate: Bool = false) {
+        commitActiveEditIfNeeded()
+        performAfterPreviewRetract(immediate: immediate) { [weak self] in
+            guard let self else { return }
+            self.keyboardPreviewLink = nil
+            self.activeParent = nil
+            self.mode = .normal
+            self.clampCursors()
+        }
     }
 
     public func toggleInlinePreviewForFocused() {
@@ -955,15 +1168,28 @@ public final class ScratchpadStore {
 
     public func toggleDoneForFocused() {
         if let ref = activeParent {
-            guard subCursor >= 0, subCursor < activeSubTodos.count else { return }
-            let subID = activeSubTodos[subCursor].id
-            toggleSubTodo(parentRef: ref, subID: subID)
+            switch subPageFocus {
+            case .title:
+                toggleParentDone(ref)
+            case .note:
+                return
+            case .subTodo(let idx):
+                guard idx >= 0, idx < activeSubTodos.count else { return }
+                let subID = activeSubTodos[idx].id
+                toggleSubTodo(parentRef: ref, subID: subID)
+            }
             return
         }
 
         let rows = rootRows
         guard rootCursor >= 0, rootCursor < rows.count else { return }
         toggleRootRow(rows[rootCursor])
+    }
+
+    public func toggleParentDone(_ ref: ParentRef) {
+        pushUndoSnapshot()
+        mutateItem(id: ref.id, horizon: ref.horizon) { $0.isDone.toggle() }
+        persistAll()
     }
 
     public func toggleRootRow(_ row: RootRow) {
@@ -983,7 +1209,7 @@ public final class ScratchpadStore {
         persistAll()
         clampCursors()
         if horizon == .today && isTopLevel && !wasDone && !showCompletedInPresent {
-            showToast("Completed · u to undo")
+            showToast("Completed · z to view · u undo")
         }
     }
 
@@ -1001,10 +1227,18 @@ public final class ScratchpadStore {
     }
 
     public func beginAddItem(atTop: Bool) {
+        commitActiveEditIfNeeded()
         composerText = ""
         if let ref = activeParent {
             let count = activeSubTodos.count
-            let idx = atTop ? 0 : (count == 0 ? 0 : min(count, subCursor + 1))
+            let idx: Int
+            if atTop || count == 0 {
+                idx = 0
+            } else if case .subTodo(let cur) = subPageFocus {
+                idx = min(count, cur + 1)
+            } else {
+                idx = count
+            }
             mode = .insert(.newSub(parentID: ref.id, horizon: ref.horizon, index: idx))
         } else {
             // If cursor is on an expanded inline sub-task, `a`/`o` adds a sibling sub-task inline!
@@ -1035,20 +1269,29 @@ public final class ScratchpadStore {
     }
 
     public func beginEditParentTitle() {
+        commitActiveEditIfNeeded()
         guard let ref = activeParent, let item = activeParentItem else { return }
+        subPageFocus = .title
         composerText = item.rawText
         mode = .insert(.editRoot(itemID: ref.id, horizon: ref.horizon))
     }
 
     public func beginEditFocused() {
+        commitActiveEditIfNeeded()
         if let ref = activeParent {
-            if subCursor >= 0, subCursor < activeSubTodos.count {
-                let sub = activeSubTodos[subCursor]
-                composerText = sub.rawText
-                mode = .insert(.editSub(parentID: ref.id, subID: sub.id, horizon: ref.horizon))
-            } else {
-                // Inside a sub-page with no sub-tasks, `i`/`r` conveniently renames the parent task itself
+            switch subPageFocus {
+            case .title:
                 beginEditParentTitle()
+            case .note:
+                beginNoteEdit()
+            case .subTodo(let idx):
+                if idx >= 0, idx < activeSubTodos.count {
+                    let sub = activeSubTodos[idx]
+                    composerText = sub.rawText
+                    mode = .insert(.editSub(parentID: ref.id, subID: sub.id, horizon: ref.horizon))
+                } else {
+                    beginEditParentTitle()
+                }
             }
             return
         }
@@ -1095,6 +1338,9 @@ public final class ScratchpadStore {
                 rootCursor = rowIdx
             }
             persistAll()
+            if autoUnfurlLinks, let bareToken = TaskTextParser.bareWebURLToUnfurl(in: trimmed) {
+                scheduleUnfurlRoot(id: newItem.id, horizon: h, expectedRawText: trimmed, token: bareToken)
+            }
             if continueAdding {
                 composerText = ""
                 mode = .insert(.newRoot(horizon: h, index: clamped + 1))
@@ -1104,6 +1350,9 @@ public final class ScratchpadStore {
         case .editRoot(let itemID, let h):
             mutateItem(id: itemID, horizon: h) { $0.rawText = trimmed }
             persistAll()
+            if autoUnfurlLinks, let bareToken = TaskTextParser.bareWebURLToUnfurl(in: trimmed) {
+                scheduleUnfurlRoot(id: itemID, horizon: h, expectedRawText: trimmed, token: bareToken)
+            }
 
         case .newSub(let parentID, let h, let idx):
             let newSub = SubTodo(rawText: trimmed)
@@ -1114,7 +1363,7 @@ public final class ScratchpadStore {
                 insertedIdx = clamped
             }
             if activeParent != nil {
-                subCursor = insertedIdx
+                subPageFocus = .subTodo(insertedIdx)
             } else if let rowIdx = rootRows.firstIndex(where: {
                 if case .inlineSub(let p, _, let s) = $0 { return p.id == parentID && s.id == newSub.id }
                 return false
@@ -1122,6 +1371,9 @@ public final class ScratchpadStore {
                 rootCursor = rowIdx
             }
             persistAll()
+            if autoUnfurlLinks, let bareToken = TaskTextParser.bareWebURLToUnfurl(in: trimmed) {
+                scheduleUnfurlSub(parentID: parentID, subID: newSub.id, horizon: h, expectedRawText: trimmed, token: bareToken)
+            }
             if continueAdding {
                 composerText = ""
                 mode = .insert(.newSub(parentID: parentID, horizon: h, index: insertedIdx + 1))
@@ -1131,6 +1383,9 @@ public final class ScratchpadStore {
         case .editSub(let parentID, let subID, let h):
             mutateSubTodo(parentID: parentID, subID: subID, horizon: h) { $0.rawText = trimmed }
             persistAll()
+            if autoUnfurlLinks, let bareToken = TaskTextParser.bareWebURLToUnfurl(in: trimmed) {
+                scheduleUnfurlSub(parentID: parentID, subID: subID, horizon: h, expectedRawText: trimmed, token: bareToken)
+            }
         }
 
         composerText = ""
@@ -1145,15 +1400,22 @@ public final class ScratchpadStore {
 
     public func deleteFocused() {
         if let ref = activeParent {
-            guard subCursor >= 0, subCursor < activeSubTodos.count else { return }
-            let subID = activeSubTodos[subCursor].id
-            pushUndoSnapshot()
-            mutateItem(id: ref.id, horizon: ref.horizon) { item in
-                item.subTodos.removeAll { $0.id == subID }
+            switch subPageFocus {
+            case .title:
+                showToast("Press Esc to exit sub-page before deleting task")
+            case .note:
+                clearActiveNotes()
+            case .subTodo(let idx):
+                guard idx >= 0, idx < activeSubTodos.count else { return }
+                let subID = activeSubTodos[idx].id
+                pushUndoSnapshot()
+                mutateItem(id: ref.id, horizon: ref.horizon) { item in
+                    item.subTodos.removeAll { $0.id == subID }
+                }
+                persistAll()
+                clampCursors()
+                showToast("Sub-task deleted · u to undo")
             }
-            persistAll()
-            clampCursors()
-            showToast("Sub-task deleted · u to undo")
             return
         }
 
@@ -1189,15 +1451,16 @@ public final class ScratchpadStore {
 
     public func reorderFocused(delta: Int) {
         if let ref = activeParent {
-            guard subCursor >= 0, subCursor < activeSubTodos.count else { return }
-            let targetIdx = subCursor + delta
+            guard case .subTodo(let cur) = subPageFocus,
+                  cur >= 0, cur < activeSubTodos.count else { return }
+            let targetIdx = cur + delta
             guard targetIdx >= 0, targetIdx < activeSubTodos.count else { return }
             pushUndoSnapshot()
             mutateItem(id: ref.id, horizon: ref.horizon) { item in
-                let moved = item.subTodos.remove(at: subCursor)
+                let moved = item.subTodos.remove(at: cur)
                 item.subTodos.insert(moved, at: targetIdx)
             }
-            subCursor = targetIdx
+            subPageFocus = .subTodo(targetIdx)
             persistAll()
             return
         }
@@ -1244,15 +1507,29 @@ public final class ScratchpadStore {
                 showToast("Prefetch applies to Horizon items")
                 return
             }
-            guard subCursor >= 0, subCursor < activeSubTodos.count else { return }
-            let sub = activeSubTodos[subCursor]
-            let nextState = !sub.isPrefetchedToday
-            pushUndoSnapshot()
-            mutateSubTodo(parentID: ref.id, subID: sub.id, horizon: .longTerm) {
-                $0.rawText = TaskTextParser.settingPrefetchedToday(nextState, in: $0.rawText)
+            switch subPageFocus {
+            case .title:
+                guard let parent = activeParentItem else { return }
+                let nextState = !parent.isPrefetchedToday
+                pushUndoSnapshot()
+                mutateItem(id: ref.id, horizon: .longTerm) {
+                    $0.rawText = TaskTextParser.settingPrefetchedToday(nextState, in: $0.rawText)
+                }
+                persistAll()
+                showToast(nextState ? "Prefetched to Present" : "Evicted to Horizon")
+            case .note:
+                return
+            case .subTodo(let idx):
+                guard idx >= 0, idx < activeSubTodos.count else { return }
+                let sub = activeSubTodos[idx]
+                let nextState = !sub.isPrefetchedToday
+                pushUndoSnapshot()
+                mutateSubTodo(parentID: ref.id, subID: sub.id, horizon: .longTerm) {
+                    $0.rawText = TaskTextParser.settingPrefetchedToday(nextState, in: $0.rawText)
+                }
+                persistAll()
+                showToast(nextState ? "Prefetched to Present" : "Evicted to Horizon")
             }
-            persistAll()
-            showToast(nextState ? "Prefetched to Present" : "Evicted to Horizon")
             return
         }
 
@@ -1330,8 +1607,8 @@ public final class ScratchpadStore {
 
     public func cyclePriorityForFocused() {
         if let ref = activeParent {
-            guard subCursor >= 0, subCursor < activeSubTodos.count else { return }
-            let sub = activeSubTodos[subCursor]
+            guard case .subTodo(let idx) = subPageFocus, idx >= 0, idx < activeSubTodos.count else { return }
+            let sub = activeSubTodos[idx]
             let next = sub.priority.next
             pushUndoSnapshot()
             mutateSubTodo(parentID: ref.id, subID: sub.id, horizon: ref.horizon) {
@@ -1371,8 +1648,8 @@ public final class ScratchpadStore {
 
     public func cycleColorMarkerForFocused() {
         if let ref = activeParent {
-            guard subCursor >= 0, subCursor < activeSubTodos.count else { return }
-            let sub = activeSubTodos[subCursor]
+            guard case .subTodo(let idx) = subPageFocus, idx >= 0, idx < activeSubTodos.count else { return }
+            let sub = activeSubTodos[idx]
             let next = MarkerColor.next(after: sub.markerColor)
             pushUndoSnapshot()
             mutateSubTodo(parentID: ref.id, subID: sub.id, horizon: ref.horizon) {
@@ -1411,12 +1688,22 @@ public final class ScratchpadStore {
     }
 
     public func beginNoteEdit() {
+        commitActiveEditIfNeeded()
         if activeParent == nil {
             drillIntoFocused()
         }
         guard let item = activeParentItem else { return }
+        subPageFocus = .note
         noteEditorText = item.noteBody
         mode = .noteEdit
+    }
+
+    public func clearActiveNotes() {
+        guard let ref = activeParent, let item = activeParentItem, !item.notes.isEmpty else { return }
+        pushUndoSnapshot()
+        mutateItem(id: ref.id, horizon: ref.horizon) { $0.notes = [] }
+        persistAll()
+        showToast("Notes cleared · u to undo")
     }
 
     public func commitNoteEdit() {
@@ -1488,36 +1775,375 @@ public final class ScratchpadStore {
     }
 
     public func openFocusedLink() {
+        if let previewed = keyboardPreviewLink {
+            keyboardPreviewLink = nil
+            executeLinkAction(.open, token: previewed)
+            return
+        }
         let links = focusedLinks()
+        guard !links.isEmpty else {
+            showToast("No link or file on this item")
+            return
+        }
+        if links.count == 1 {
+            executeLinkAction(.open, token: links[0])
+        } else {
+            openLinkPicker(action: .open, links: links)
+        }
+    }
+
+    public func revealFocusedFile() {
+        let fileLinks = focusedLinks().filter { $0.kind == .file }
+        guard !fileLinks.isEmpty else {
+            showToast("No local file path on this item")
+            return
+        }
+        if fileLinks.count == 1 {
+            keyboardPreviewLink = nil
+            executeLinkAction(.reveal, token: fileLinks[0])
+        } else {
+            openLinkPicker(action: .reveal, links: fileLinks)
+        }
+    }
+
+    public func toggleKeyboardPreview() {
+        if keyboardPreviewLink != nil {
+            keyboardPreviewLink = nil
+            return
+        }
+        let links = previewableLinks()
         guard let first = links.first else {
             showToast("No link or file on this item")
             return
         }
-        onOpenLink?(first)
-        showToast("Opening \(first.label)")
+        keyboardPreviewIndex = 0
+        keyboardPreviewLink = first
+        ensureMetadataLoaded(for: first)
     }
 
-    public func revealFocusedFile() {
-        let links = focusedLinks()
-        guard let fileLink = links.first(where: { $0.kind == .file }) else {
-            showToast("No local file path on this item")
-            return
+    public func cycleKeyboardPreviewLink() {
+        let links = previewableLinks()
+        guard links.count > 1 else { return }
+        keyboardPreviewIndex = (keyboardPreviewIndex + 1) % links.count
+        let next = links[keyboardPreviewIndex]
+        keyboardPreviewLink = next
+        ensureMetadataLoaded(for: next)
+    }
+
+    public var keyboardPreviewSiblingCount: Int {
+        previewableLinks().count
+    }
+
+    private func syncKeyboardPreviewIfActive() {
+        guard keyboardPreviewLink != nil else { return }
+        let links = previewableLinks()
+        if let first = links.first {
+            keyboardPreviewIndex = 0
+            keyboardPreviewLink = first
+            ensureMetadataLoaded(for: first)
+        } else {
+            keyboardPreviewLink = nil
         }
-        onRevealFile?(fileLink)
-        showToast("Revealing \(fileLink.label)")
     }
 
-    private func focusedLinks() -> [LinkToken] {
+    /// Strict scope for `gp` keyboard preview: ONLY links directly visible on the focused row/slot.
+    /// Never reaches into hidden sub-pages from the root list, and never borrows sub-task links when focused on Title or Note.
+    public func previewableLinks() -> [LinkToken] {
         if let parent = activeParentItem {
-            if subCursor >= 0, subCursor < parent.subTodos.count {
-                let subLinks = parent.subTodos[subCursor].links
-                if !subLinks.isEmpty { return subLinks }
+            switch subPageFocus {
+            case .title:
+                return parent.titleLinks
+            case .note:
+                return parent.noteLinks
+            case .subTodo(let idx):
+                guard idx >= 0, idx < parent.subTodos.count else { return [] }
+                return parent.subTodos[idx].links
             }
-            return parent.allLinks
         }
         let rows = rootRows
         guard rootCursor >= 0, rootCursor < rows.count else { return [] }
-        return rows[rootCursor].linksForOpen
+        switch rows[rootCursor] {
+        case .native(let item, _), .prefetchedParent(let item):
+            return item.titleLinks
+        case .prefetchedSub(_, let sub), .inlineSub(_, _, let sub):
+            return sub.links
+        }
+    }
+
+    public func openLinkPicker(action: LinkAction, links: [LinkToken]) {
+        keyboardPreviewLink = nil
+        linkPickerState = LinkPickerState(action: action, links: links, cursor: 0, showPreview: false)
+        mode = .linkPicker
+        for token in links {
+            ensureMetadataLoaded(for: token)
+        }
+    }
+
+    public func executeLinkPickerSelection(at index: Int? = nil) {
+        guard let picker = linkPickerState else {
+            mode = .normal
+            return
+        }
+        let idx = index ?? picker.cursor
+        guard idx >= 0, idx < picker.links.count else { return }
+        let chosen = picker.links[idx]
+        let action = picker.action
+        linkPickerState = nil
+        mode = .normal
+        executeLinkAction(action, token: chosen)
+    }
+
+    private func executeLinkAction(_ action: LinkAction, token: LinkToken) {
+        switch action {
+        case .open:
+            onOpenLink?(token)
+            showToast("Opening \(token.label)")
+        case .reveal:
+            onRevealFile?(token)
+            showToast("Revealing \(token.label)")
+        }
+    }
+
+    private func handleLinkPickerKey(_ input: KeyInput) -> Bool {
+        guard var picker = linkPickerState else {
+            mode = .normal
+            return true
+        }
+
+        // Direct 1-9 jump keys
+        if !input.isCommand && !input.isControl && !input.isOption,
+           let ch = input.character.first,
+           let digit = ch.wholeNumberValue,
+           (1...9).contains(digit) {
+            let idx = digit - 1
+            if idx < picker.links.count {
+                executeLinkPickerSelection(at: idx)
+            }
+            return true
+        }
+
+        if input.keyCode == KeyInput.downArrowCode || input.character == "j" {
+            if !picker.links.isEmpty {
+                picker.cursor = (picker.cursor + 1) % picker.links.count
+                linkPickerState = picker
+                if let selected = picker.selectedLink {
+                    ensureMetadataLoaded(for: selected)
+                }
+            }
+            return true
+        }
+        if input.keyCode == KeyInput.upArrowCode || input.character == "k" {
+            if !picker.links.isEmpty {
+                picker.cursor = (picker.cursor - 1 + picker.links.count) % picker.links.count
+                linkPickerState = picker
+                if let selected = picker.selectedLink {
+                    ensureMetadataLoaded(for: selected)
+                }
+            }
+            return true
+        }
+        if input.keyCode == KeyInput.returnCode || input.keyCode == KeyInput.enterCode || input.keyCode == KeyInput.spaceCode {
+            executeLinkPickerSelection()
+            return true
+        }
+        if input.character == "p" {
+            picker.showPreview.toggle()
+            linkPickerState = picker
+            if picker.showPreview, let selected = picker.selectedLink {
+                ensureMetadataLoaded(for: selected)
+            }
+            return true
+        }
+        return true
+    }
+
+    public func focusedLinks() -> [LinkToken] {
+        if let parent = activeParentItem {
+            switch subPageFocus {
+            case .title:
+                if !parent.titleLinks.isEmpty { return parent.titleLinks }
+                if !parent.allLinks.isEmpty { return parent.allLinks }
+                return parent.allLinksIncludingSubTodos
+            case .note:
+                if !parent.noteLinks.isEmpty { return parent.noteLinks }
+                if !parent.allLinks.isEmpty { return parent.allLinks }
+                return parent.allLinksIncludingSubTodos
+            case .subTodo(let idx):
+                if idx >= 0, idx < parent.subTodos.count {
+                    let subLinks = parent.subTodos[idx].links
+                    if !subLinks.isEmpty { return subLinks }
+                }
+                return parent.allLinks
+            }
+        }
+        let rows = rootRows
+        guard rootCursor >= 0, rootCursor < rows.count else { return [] }
+        let row = rows[rootCursor]
+        let direct = row.linksForOpen
+        if !direct.isEmpty { return direct }
+        switch row {
+        case .native(let item, _), .prefetchedParent(let item):
+            return item.allLinksIncludingSubTodos
+        case .prefetchedSub, .inlineSub:
+            return []
+        }
+    }
+
+    // MARK: - Link Metadata & Automatic Title Unfurling
+
+    public func ensureMetadataLoaded(for token: LinkToken, forceRefresh: Bool = false) {
+        if !forceRefresh, let cached = linkMetadataCache[token.target], cached.isUseful, token.kind == .web {
+            return
+        }
+        if loadingMetadataTargets.contains(token.target) {
+            return
+        }
+        loadingMetadataTargets.insert(token.target)
+        Task { [weak self] in
+            guard let self else { return }
+            let meta = await self.resolveMetadata(for: token, forceRefresh: forceRefresh)
+            self.loadingMetadataTargets.remove(token.target)
+            if let meta, meta.isUseful {
+                self.linkMetadataCache[token.target] = meta
+            }
+        }
+    }
+
+    private func resolveMetadata(for token: LinkToken, forceRefresh: Bool = false) async -> LinkPreviewMetadata? {
+        if let override = metadataResolverOverride {
+            return await override(token)
+        }
+        return await metadataFetcher.fetch(for: token, forceRefresh: forceRefresh)
+    }
+
+    private func scheduleUnfurlRoot(id: UUID, horizon: Horizon, expectedRawText: String, token: LinkToken) {
+        loadingMetadataTargets.insert(token.target)
+        Task { [weak self] in
+            guard let self else { return }
+            let meta = await self.resolveMetadata(for: token)
+            self.loadingMetadataTargets.remove(token.target)
+            if let meta, meta.isUseful {
+                self.linkMetadataCache[token.target] = meta
+            }
+            guard let title = meta?.title, !title.isEmpty else { return }
+            let list = self.items(in: horizon)
+            guard let current = list.first(where: { $0.id == id }),
+                  current.rawText == expectedRawText else {
+                return
+            }
+            let updated = TaskTextParser.prependingTitle(title, to: expectedRawText)
+            self.mutateItem(id: id, horizon: horizon) { $0.rawText = updated }
+            self.persistAll()
+        }
+    }
+
+    private func scheduleUnfurlSub(parentID: UUID, subID: UUID, horizon: Horizon, expectedRawText: String, token: LinkToken) {
+        loadingMetadataTargets.insert(token.target)
+        Task { [weak self] in
+            guard let self else { return }
+            let meta = await self.resolveMetadata(for: token)
+            self.loadingMetadataTargets.remove(token.target)
+            if let meta, meta.isUseful {
+                self.linkMetadataCache[token.target] = meta
+            }
+            guard let title = meta?.title, !title.isEmpty else { return }
+            guard let parent = self.items(in: horizon).first(where: { $0.id == parentID }),
+                  let sub = parent.subTodos.first(where: { $0.id == subID }),
+                  sub.rawText == expectedRawText else {
+                return
+            }
+            let updated = TaskTextParser.prependingTitle(title, to: expectedRawText)
+            self.mutateSubTodo(parentID: parentID, subID: subID, horizon: horizon) { $0.rawText = updated }
+            self.persistAll()
+        }
+    }
+
+    public func fetchTitleForRootItem(id: UUID, horizon: Horizon) {
+        guard let item = items(in: horizon).first(where: { $0.id == id }),
+              let token = TaskTextParser.bareWebURLToUnfurl(in: item.rawText) else {
+            showToast("Item already has a title")
+            return
+        }
+        showToast("Fetching title…")
+        scheduleUnfurlRoot(id: id, horizon: horizon, expectedRawText: item.rawText, token: token)
+    }
+
+    public func fetchTitleForSubTodo(parentID: UUID, subID: UUID, horizon: Horizon) {
+        guard let parent = items(in: horizon).first(where: { $0.id == parentID }),
+              let sub = parent.subTodos.first(where: { $0.id == subID }),
+              let token = TaskTextParser.bareWebURLToUnfurl(in: sub.rawText) else {
+            showToast("Sub-task already has a title")
+            return
+        }
+        showToast("Fetching title…")
+        scheduleUnfurlSub(parentID: parentID, subID: subID, horizon: horizon, expectedRawText: sub.rawText, token: token)
+    }
+
+    /// Backfills human-readable paper/page titles for all bare web URLs across Present & Horizon.
+    public func fetchAllMissingLinkTitles() {
+        var rootJobs: [(UUID, Horizon, String, LinkToken)] = []
+        var subJobs: [(UUID, UUID, Horizon, String, LinkToken)] = []
+
+        for h in [Horizon.today, Horizon.longTerm] {
+            for item in items(in: h) {
+                if let token = TaskTextParser.bareWebURLToUnfurl(in: item.rawText) {
+                    rootJobs.append((item.id, h, item.rawText, token))
+                }
+                for sub in item.subTodos {
+                    if let token = TaskTextParser.bareWebURLToUnfurl(in: sub.rawText) {
+                        subJobs.append((item.id, sub.id, h, sub.rawText, token))
+                    }
+                }
+            }
+        }
+
+        let total = rootJobs.count + subJobs.count
+        guard total > 0 else {
+            showToast("No bare URLs to resolve")
+            return
+        }
+
+        showToast("Fetching \(total) title\(total == 1 ? "" : "s")…")
+        Task { [weak self] in
+            guard let self else { return }
+            var resolvedCount = 0
+
+            for (id, h, expectedRaw, token) in rootJobs {
+                self.loadingMetadataTargets.insert(token.target)
+                let meta = await self.resolveMetadata(for: token)
+                self.loadingMetadataTargets.remove(token.target)
+                if let meta, meta.isUseful { self.linkMetadataCache[token.target] = meta }
+                if let title = meta?.title, !title.isEmpty,
+                   let current = self.items(in: h).first(where: { $0.id == id }),
+                   current.rawText == expectedRaw {
+                    self.mutateItem(id: id, horizon: h) { $0.rawText = TaskTextParser.prependingTitle(title, to: expectedRaw) }
+                    resolvedCount += 1
+                }
+            }
+
+            for (parentID, subID, h, expectedRaw, token) in subJobs {
+                self.loadingMetadataTargets.insert(token.target)
+                let meta = await self.resolveMetadata(for: token)
+                self.loadingMetadataTargets.remove(token.target)
+                if let meta, meta.isUseful { self.linkMetadataCache[token.target] = meta }
+                if let title = meta?.title, !title.isEmpty,
+                   let parent = self.items(in: h).first(where: { $0.id == parentID }),
+                   let sub = parent.subTodos.first(where: { $0.id == subID }),
+                   sub.rawText == expectedRaw {
+                    self.mutateSubTodo(parentID: parentID, subID: subID, horizon: h) {
+                        $0.rawText = TaskTextParser.prependingTitle(title, to: expectedRaw)
+                    }
+                    resolvedCount += 1
+                }
+            }
+
+            if resolvedCount > 0 {
+                self.persistAll()
+                self.showToast("Resolved \(resolvedCount) of \(total) title\(total == 1 ? "" : "s")")
+            } else {
+                self.showToast("Could not resolve titles (offline?)")
+            }
+        }
     }
 
     // MARK: - Archive Completed
@@ -1621,7 +2247,7 @@ public final class ScratchpadStore {
     /// Command Palette (`⌘K` / `:`): strictly session verbs, workspace actions, and top-level gateways.
     /// Durable configuration choices live cleanly inside Preferences (`⌘,`) with direct 1-click selectors.
     public var allCommands: [PaletteCommand] {
-        [
+        var cmds: [PaletteCommand] = [
             PaletteCommand(
                 id: "toggle-pin",
                 title: isPinned ? "Unpin Panel" : "Pin Panel on Top",
@@ -1629,7 +2255,23 @@ public final class ScratchpadStore {
                 shortcut: "⌘⇧P",
                 icon: isPinned ? "pin.slash" : "pin",
                 run: { [weak self] in self?.togglePin(); self?.mode = .normal }
-            ),
+            )
+        ]
+
+        if horizon == .today && completedPresentTopCount > 0 {
+            cmds.append(
+                PaletteCommand(
+                    id: "toggle-completed",
+                    title: showCompletedInPresent ? "Hide Completed" : "Show Completed (\(completedPresentTopCount))",
+                    subtitle: "Fold or reveal finished items in Present",
+                    shortcut: "z",
+                    icon: showCompletedInPresent ? "checkmark.circle.fill" : "checkmark.circle",
+                    run: { [weak self] in self?.toggleCompletedFold(); self?.mode = .normal }
+                )
+            )
+        }
+
+        cmds.append(contentsOf: [
             PaletteCommand(
                 id: "archive-done",
                 title: "Archive Completed in \(horizon.label)",
@@ -1637,6 +2279,14 @@ public final class ScratchpadStore {
                 shortcut: nil,
                 icon: "archivebox",
                 run: { [weak self] in self?.mode = .normal; self?.archiveCompletedInCurrentHorizon() }
+            ),
+            PaletteCommand(
+                id: "fetch-link-titles",
+                title: "Fetch Missing Link Titles",
+                subtitle: "Resolve bare arXiv / alphaXiv / web URLs to paper titles",
+                shortcut: nil,
+                icon: "sparkles",
+                run: { [weak self] in self?.mode = .normal; self?.fetchAllMissingLinkTitles() }
             ),
             PaletteCommand(
                 id: "open-folder",
@@ -1685,7 +2335,8 @@ public final class ScratchpadStore {
                 icon: "power",
                 run: { [weak self] in self?.onQuit?() }
             )
-        ]
+        ])
+        return cmds
     }
 
     public var filteredCommands: [PaletteCommand] {
@@ -1754,7 +2405,13 @@ public final class ScratchpadStore {
         let rCount = rootRows.count
         rootCursor = rCount == 0 ? 0 : max(0, min(rCount - 1, rootCursor))
         let sCount = activeSubTodos.count
-        subCursor = sCount == 0 ? 0 : max(0, min(sCount - 1, subCursor))
+        if case .subTodo(let idx) = subPageFocus {
+            if sCount == 0 {
+                subPageFocus = .note
+            } else {
+                subPageFocus = .subTodo(max(0, min(sCount - 1, idx)))
+            }
+        }
     }
 
     private func items(in h: Horizon) -> [TodoItem] {

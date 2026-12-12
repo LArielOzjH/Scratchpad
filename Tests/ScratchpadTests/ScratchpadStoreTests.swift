@@ -10,7 +10,7 @@ struct ScratchpadStoreTests {
             .appendingPathComponent("scratchpad-test-\(UUID().uuidString)", isDirectory: true)
         let ws = WorkspaceStore(rootURL: tmp)
         try? ws.ensureInitialized(seedSamples: false)
-        let store = ScratchpadStore(workspace: ws, startWatching: false)
+        let store = ScratchpadStore(workspace: ws, startWatching: false, autoUnfurlLinks: false)
         return (store, tmp)
     }
 
@@ -232,6 +232,77 @@ struct ScratchpadStoreTests {
         #expect(store.todayItems[0].displayTitle == "Parent Renamed Via Shift-R")
     }
 
+    @Test("Sub-Page j/k navigates Title, Note, and Sub-tasks so i/r/Return edit whichever is focused")
+    func subPageUnifiedFocusNavigationAndEditing() {
+        let (store, tmp) = makeIsolatedStore()
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        store.todayItems = [
+            TodoItem(
+                rawText: "Original Title",
+                notes: ["Initial note"],
+                subTodos: [SubTodo(rawText: "First child"), SubTodo(rawText: "Second child")]
+            )
+        ]
+
+        // Drill in -> lands on first sub-task when sub-tasks exist
+        store.drillIntoFocused()
+        #expect(store.subPageFocus == .subTodo(0))
+
+        // Press k -> moves UP to Note; pressing i edits Note directly!
+        store.handleKey(KeyInput(character: "k"))
+        #expect(store.subPageFocus == .note)
+        store.handleKey(KeyInput(character: "i"))
+        #expect(store.mode == .noteEdit)
+        #expect(store.noteEditorText == "Initial note")
+        store.noteEditorText = "Line 1\nLine 2"
+        store.handleKey(KeyInput(keyCode: KeyInput.escapeCode))
+        #expect(store.mode == .normal)
+        #expect(store.todayItems[0].notes == ["Line 1", "Line 2"])
+
+        // Press k again -> moves UP to Title; pressing r edits Parent Title directly!
+        store.handleKey(KeyInput(character: "k"))
+        #expect(store.subPageFocus == .title)
+        store.handleKey(KeyInput(character: "r"))
+        #expect(store.composerText == "Original Title")
+        store.composerText = "Updated Title"
+        // Switching straight to Note edit commits the unsaved Title edit automatically!
+        store.beginNoteEdit()
+        #expect(store.todayItems[0].displayTitle == "Updated Title")
+        #expect(store.mode == .noteEdit)
+        store.commitNoteEdit()
+
+        // Pressing Return on Title or Note also enters edit mode; pressing x on Title toggles parent done
+        store.handleKey(KeyInput(character: "k"))
+        #expect(store.subPageFocus == .title)
+        store.handleKey(KeyInput(keyCode: KeyInput.returnCode))
+        #expect(store.mode == .insert(.editRoot(itemID: store.todayItems[0].id, horizon: .today)))
+        store.cancelInsert()
+
+        store.handleKey(KeyInput(character: "x"))
+        #expect(store.todayItems[0].isDone == true)
+        store.handleKey(KeyInput(character: "x"))
+        #expect(store.todayItems[0].isDone == false)
+
+        // Move down to Note -> dd clears notes, u restores them
+        store.handleKey(KeyInput(character: "j"))
+        #expect(store.subPageFocus == .note)
+        store.handleKey(KeyInput(character: "d"))
+        store.handleKey(KeyInput(character: "d"))
+        #expect(store.todayItems[0].notes.isEmpty)
+        store.handleKey(KeyInput(character: "u"))
+        #expect(store.todayItems[0].notes == ["Line 1", "Line 2"])
+
+        // Move down to sub-task 0 -> r edits First child
+        store.handleKey(KeyInput(character: "j"))
+        #expect(store.subPageFocus == .subTodo(0))
+        store.handleKey(KeyInput(character: "r"))
+        #expect(store.composerText == "First child")
+        store.composerText = "Renamed child"
+        store.commitInsert()
+        #expect(store.todayItems[0].subTodos[0].displayTitle == "Renamed child")
+    }
+
     @Test("External edits keep the open sub-page and an in-progress rename on target")
     func externalEditPreservesContext() throws {
         let (store, tmp) = makeIsolatedStore()
@@ -286,6 +357,142 @@ struct ScratchpadStoreTests {
         #expect(backups.count == 1)
         let saved = try String(contentsOf: backups[0], encoding: .utf8)
         #expect(saved.contains("Theirs"))
+    }
+
+    @Test("Multi-link gx opens numbered picker (1-9), gp toggles live keyboard preview, and bare URLs auto-unfurl")
+    func multiLinkPickerKeyboardPreviewAndUnfurl() async throws {
+        let (store, tmp) = makeIsolatedStore()
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        store.autoUnfurlLinks = true
+        store.metadataResolverOverride = { token in
+            LinkPreviewMetadata(
+                target: token.target,
+                title: "Paper Title for \(token.label)",
+                subtitle: "Author et al. · 2026",
+                summary: "Abstract snippet for \(token.label)",
+                sourceBadge: token.label
+            )
+        }
+
+        // 1. Pasting a bare alphaXiv URL auto-unfurls into a readable title
+        store.handleKey(KeyInput(character: "a"))
+        store.composerText = "https://www.alphaxiv.org/abs/2612.09494"
+        store.handleKey(KeyInput(keyCode: KeyInput.returnCode))
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(store.todayItems[0].displayTitle == "Paper Title for alphaXiv:2612.09494")
+        #expect(store.todayItems[0].titleLinks.first?.target == "https://www.alphaxiv.org/abs/2612.09494")
+
+        // 2. Add a second paper inside notes so this task has 2 links -> `gx` opens numbered Link Picker!
+        store.todayItems[0].notes = ["https://www.alphaxiv.org/abs/2612.04175"]
+        var opened: LinkToken?
+        store.onOpenLink = { opened = $0 }
+
+        store.handleKey(KeyInput(character: "g"))
+        store.handleKey(KeyInput(character: "x"))
+        #expect(store.mode == .linkPicker)
+        #expect(store.linkPickerState?.links.count == 2)
+
+        // Press `2` -> opens the second paper immediately and returns to Normal mode
+        store.handleKey(KeyInput(character: "2"))
+        #expect(store.mode == .normal)
+        #expect(opened?.target == "https://www.alphaxiv.org/abs/2612.04175")
+
+        // 3. `gp` previews only direct links on the focused row; `Tab` cycles when a row has multiple direct links
+        store.todayItems[0].rawText += " https://www.alphaxiv.org/abs/2612.07388"
+        store.handleKey(KeyInput(character: "g"))
+        store.handleKey(KeyInput(character: "p"))
+        #expect(store.keyboardPreviewLink?.target == "https://www.alphaxiv.org/abs/2612.09494")
+
+        store.handleKey(KeyInput(keyCode: KeyInput.tabCode))
+        #expect(store.keyboardPreviewLink?.target == "https://www.alphaxiv.org/abs/2612.07388")
+
+        store.handleKey(KeyInput(keyCode: KeyInput.escapeCode))
+        #expect(store.keyboardPreviewLink == nil)
+    }
+
+    @Test("gp never reaches into sub-pages from root list, and closes cleanly on plain Sub-Page title/note")
+    func gpStrictScopeRules() {
+        let (store, tmp) = makeIsolatedStore()
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        store.todayItems = [
+            TodoItem(
+                rawText: "Memory Centric Computing Papers",
+                notes: [],
+                subTodos: [
+                    SubTodo(rawText: "Paper A https://www.alphaxiv.org/abs/2612.09494")
+                ]
+            )
+        ]
+
+        // At root list: parent itself has no direct link -> `gp` must NOT preview sub-page links
+        store.handleKey(KeyInput(character: "g"))
+        store.handleKey(KeyInput(character: "p"))
+        #expect(store.keyboardPreviewLink == nil)
+
+        // Drill into Sub-Page -> lands on subTodo(0) which has a link -> `gp` previews it
+        store.drillIntoFocused()
+        store.handleKey(KeyInput(character: "g"))
+        store.handleKey(KeyInput(character: "p"))
+        #expect(store.keyboardPreviewLink?.target == "https://www.alphaxiv.org/abs/2612.09494")
+
+        // Press k -> moves up to empty Note -> preview closes automatically, and `gp` does nothing on Note or Title
+        store.handleKey(KeyInput(character: "k"))
+        #expect(store.subPageFocus == .note)
+        #expect(store.keyboardPreviewLink == nil)
+        store.handleKey(KeyInput(character: "g"))
+        store.handleKey(KeyInput(character: "p"))
+        #expect(store.keyboardPreviewLink == nil)
+
+        store.handleKey(KeyInput(character: "k"))
+        #expect(store.subPageFocus == .title)
+        store.handleKey(KeyInput(character: "g"))
+        store.handleKey(KeyInput(character: "p"))
+        #expect(store.keyboardPreviewLink == nil)
+    }
+
+    @Test("Left arrow from Sub-Page with preview open retracts preview first, then pops cleanly (and flushes on fast follow-up key)")
+    func choreographedPopAfterPreviewRetract() async {
+        let (store, tmp) = makeIsolatedStore()
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        store.todayItems = [
+            TodoItem(
+                rawText: "Reading List",
+                notes: [],
+                subTodos: [
+                    SubTodo(rawText: "Paper A https://www.alphaxiv.org/abs/2612.09494")
+                ]
+            ),
+            TodoItem(rawText: "Second Root Task")
+        ]
+        store.navigationRetractDelayMs = 45
+
+        // 1. Open Sub-Page + `gp` preview, then press Left Arrow -> preview clears at T=0, pop completes after retract
+        store.drillIntoFocused()
+        store.handleKey(KeyInput(character: "g"))
+        store.handleKey(KeyInput(character: "p"))
+        #expect(store.keyboardPreviewLink != nil)
+
+        store.handleKey(KeyInput(keyCode: KeyInput.leftArrowCode))
+        #expect(store.keyboardPreviewLink == nil)
+        #expect(store.activeParent != nil) // Still waiting for retract animation beat
+
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(store.activeParent == nil)
+
+        // 2. Fast-typist check: press Left Arrow then immediately `j` mid-retract -> flushes pop & moves cursor in root list
+        store.rootCursor = 0
+        store.drillIntoFocused()
+        store.handleKey(KeyInput(character: "g"))
+        store.handleKey(KeyInput(character: "p"))
+        #expect(store.keyboardPreviewLink != nil)
+
+        store.handleKey(KeyInput(keyCode: KeyInput.leftArrowCode))
+        #expect(store.activeParent != nil)
+        store.handleKey(KeyInput(character: "j"))
+        #expect(store.activeParent == nil)
+        #expect(store.rootCursor == 1)
     }
 }
 

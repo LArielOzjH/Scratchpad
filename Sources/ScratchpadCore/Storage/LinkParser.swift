@@ -117,6 +117,43 @@ public enum LinkParser {
         return lower.hasPrefix("http://") || lower.hasPrefix("https://")
     }
 
+    private static let arxivModernIDRegex = try! NSRegularExpression(pattern: #"\b(\d{4}\.\d{4,5}(?:v\d+)?)\b"#)
+
+    /// Extracts an arXiv paper identifier from `arxiv.org`, `alphaxiv.org`, `ar5iv`, or HuggingFace Papers URLs.
+    public static func extractArxivID(from urlString: String) -> String? {
+        guard let url = URL(string: urlString), var host = url.host?.lowercased() else {
+            return nil
+        }
+        if host.hasPrefix("www.") {
+            host.removeFirst(4)
+        }
+        let isArxivMirror =
+            host == "arxiv.org"
+            || host == "alphaxiv.org"
+            || host == "ar5iv.labs.arxiv.org"
+            || host == "ar5iv.org"
+            || host == "huggingface.co"
+            || host == "hf.co"
+        guard isArxivMirror else { return nil }
+
+        let path = url.path
+        if (host == "huggingface.co" || host == "hf.co") && !path.hasPrefix("/papers/") {
+            return nil
+        }
+        let ns = path as NSString
+        if let m = arxivModernIDRegex.firstMatch(in: path, range: NSRange(location: 0, length: ns.length)) {
+            return ns.substring(with: m.range(at: 1))
+        }
+        // Legacy arXiv format (e.g. /abs/cs/0102034)
+        let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+        if (host == "arxiv.org" || host == "alphaxiv.org"), parts.count >= 3,
+           ["abs", "pdf", "html", "overview"].contains(parts[0].lowercased()) {
+            let legacy = "\(parts[1])/\(parts[2].replacingOccurrences(of: ".pdf", with: ""))"
+            return legacy
+        }
+        return nil
+    }
+
     /// Formats raw URLs & file paths into concise, readable chip labels without `https://` or full home directories.
     public static func formatTargetLabel(_ target: String, kind: LinkKind) -> String {
         switch kind {
@@ -140,9 +177,17 @@ public enum LinkParser {
             let pathComponents = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
 
             // Special clean formatters for research & dev links
-            if host == "arxiv.org", pathComponents.count >= 2 {
-                let rawID = pathComponents[1].replacingOccurrences(of: ".pdf", with: "")
-                return "arXiv:\(rawID)"
+            if host == "arxiv.org", let arxivID = extractArxivID(from: target) {
+                return "arXiv:\(arxivID)"
+            }
+            if host == "alphaxiv.org", let arxivID = extractArxivID(from: target) {
+                return "alphaXiv:\(arxivID)"
+            }
+            if (host == "huggingface.co" || host == "hf.co"), let arxivID = extractArxivID(from: target) {
+                return "HF · \(arxivID)"
+            }
+            if host == "openreview.net" {
+                return "OpenReview"
             }
             if host == "github.com", pathComponents.count >= 2 {
                 let repo = pathComponents[1]
@@ -284,6 +329,7 @@ public enum TaskTextParser {
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         // Fallback if the entire task was only a URL / file path
+        let isBareLinkOnly = mutable.isEmpty && !links.isEmpty
         if mutable.isEmpty, let firstLink = links.first {
             mutable = firstLink.label
         }
@@ -294,8 +340,35 @@ public enum TaskTextParser {
             priority: priority,
             isPrefetchedToday: isPrefetchedToday,
             markerColor: markerColor,
-            links: links
+            links: links,
+            isBareLinkOnly: isBareLinkOnly
         )
+    }
+
+    /// Returns the single bare web URL token when a task/sub-task has no custom title yet
+    /// (so background metadata unfurling can safely populate a human-readable paper/page title).
+    public static func bareWebURLToUnfurl(in rawText: String) -> LinkToken? {
+        let parsed = parse(rawText)
+        guard parsed.isBareLinkOnly,
+              parsed.links.count == 1,
+              let token = parsed.links.first,
+              token.kind == .web,
+              !token.rawText.hasPrefix("[") else {
+            return nil
+        }
+        return token
+    }
+
+    /// Prepends a fetched paper/page title ahead of a bare URL while preserving all metadata tokens (`@today`, `#tag`, etc.).
+    public static func prependingTitle(_ title: String, to rawText: String) -> String {
+        let sanitized = title
+            .replacingOccurrences(of: #"[\r\n\t]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sanitized.isEmpty else { return rawText }
+        let capped = sanitized.count > 140 ? String(sanitized.prefix(139)).trimmingCharacters(in: .whitespaces) + "…" : sanitized
+        let trimmedRaw = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(capped) \(trimmedRaw)"
     }
 
     // MARK: - Token mutation helpers (keeps Markdown pristine)

@@ -1,3 +1,4 @@
+import AppKit
 import ScratchpadCore
 import SwiftUI
 
@@ -63,10 +64,12 @@ public struct LinkChipView: View {
     public let onOpen: (LinkToken) -> Void
     public let onRevealFile: (LinkToken) -> Void
 
+    @Environment(LinkHoverCoordinator.self) private var hoverCoordinator: LinkHoverCoordinator?
     @State private var isHovered = false
 
     public var body: some View {
         Button {
+            hoverCoordinator?.clearHover()
             onOpen(token)
         } label: {
             HStack(spacing: 3.5) {
@@ -92,8 +95,10 @@ public struct LinkChipView: View {
             )
         }
         .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .help(token.target)
+        .onHover { inside in
+            isHovered = inside
+            hoverCoordinator?.handleHover(inside, token: token)
+        }
         .contextMenu {
             Button(token.kind == .file ? "Open File" : "Open URL") {
                 onOpen(token)
@@ -117,11 +122,15 @@ public struct NoteLineView: View {
     public let theme: ResolvedTheme
     public let onOpenLink: (LinkToken) -> Void
     public let onRevealFile: (LinkToken) -> Void
+    public var onTapProse: (() -> Void)? = nil
 
     public var body: some View {
         let segments = LinkParser.parseNoteLine(line)
         if segments.isEmpty {
-            Color.clear.frame(height: 5)
+            Color.clear
+                .frame(height: 5)
+                .contentShape(Rectangle())
+                .onTapGesture { onTapProse?() }
         } else {
             let linksOnly = segments.compactMap { seg -> LinkToken? in
                 if case .link(let token) = seg { return token }
@@ -159,6 +168,9 @@ public struct NoteLineView: View {
                         .font(theme.noteFont)
                         .foregroundStyle(theme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture { onTapProse?() }
 
                     if !linksOnly.isEmpty {
                         ChipFlowLayout(spacing: 6, lineSpacing: 4) {

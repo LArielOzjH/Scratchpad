@@ -15,29 +15,46 @@ private struct HeaderDragHandle: NSViewRepresentable {
     }
 }
 
+public struct SidePreviewRequest: Equatable {
+    public let token: LinkToken
+    public let isKeyboardMode: Bool
+    public let siblingIndex: Int
+    public let siblingCount: Int
+    public let metadataReady: Bool
+    public let thumbnailReady: Bool
+    public let summaryLength: Int
+}
+
 public struct RootContainerView: View {
     @Bindable public var store: ScratchpadStore
     @Bindable public var presentation: PanelPresentationState
+    public let hoverCoordinator: LinkHoverCoordinator
     public let isHostedInPopover: Bool
     public var onDesiredHeightChanged: ((CGFloat) -> Void)?
+    public var onSyncSidePreview: ((SidePreviewRequest?) -> Void)?
 
     @Environment(\.colorScheme) private var systemColorScheme
     @State private var isDropTargeted = false
     @State private var isCmdKeyHovered = false
     @State private var isAddRowHovered = false
     @State private var isBackHovered = false
+    @State private var isBrandMarkHovered = false
     @Namespace private var tabNamespace
 
     public init(
         store: ScratchpadStore,
         presentation: PanelPresentationState,
+        hoverCoordinator: LinkHoverCoordinator = LinkHoverCoordinator(),
         isHostedInPopover: Bool = false,
-        onDesiredHeightChanged: ((CGFloat) -> Void)? = nil
+        onDesiredHeightChanged: ((CGFloat) -> Void)? = nil,
+        onSyncSidePreview: ((SidePreviewRequest?) -> Void)? = nil
     ) {
         self.store = store
         self.presentation = presentation
+        self.hoverCoordinator = hoverCoordinator
         self.isHostedInPopover = isHostedInPopover
         self.onDesiredHeightChanged = onDesiredHeightChanged
+        self.onSyncSidePreview = onSyncSidePreview
     }
 
     private var theme: ResolvedTheme {
@@ -60,6 +77,7 @@ public struct RootContainerView: View {
         case .commandPalette: return 1
         case .appearance: return 2
         case .cheatsheet: return 3
+        case .linkPicker: return 4
         default: return 0
         }
     }
@@ -100,8 +118,42 @@ public struct RootContainerView: View {
         }
     }
 
+    private var activeSidePreviewRequest: SidePreviewRequest? {
+        if store.mode == .linkPicker,
+           let picker = store.linkPickerState,
+           picker.showPreview,
+           let tok = picker.selectedLink {
+            let meta = store.linkMetadataCache[tok.target]
+            return SidePreviewRequest(
+                token: tok,
+                isKeyboardMode: true,
+                siblingIndex: picker.cursor,
+                siblingCount: picker.links.count,
+                metadataReady: meta != nil,
+                thumbnailReady: hoverCoordinator.thumbnails[tok.target] != nil,
+                summaryLength: meta?.summary?.count ?? 0
+            )
+        }
+        if store.mode == .normal,
+           let tok = store.keyboardPreviewLink ?? hoverCoordinator.hoveredLink {
+            let isKeyboard = store.keyboardPreviewLink != nil
+            let meta = store.linkMetadataCache[tok.target]
+            return SidePreviewRequest(
+                token: tok,
+                isKeyboardMode: isKeyboard,
+                siblingIndex: store.keyboardPreviewIndex,
+                siblingCount: store.keyboardPreviewSiblingCount,
+                metadataReady: meta != nil,
+                thumbnailReady: hoverCoordinator.thumbnails[tok.target] != nil,
+                summaryLength: meta?.summary?.count ?? 0
+            )
+        }
+        return nil
+    }
+
     public var body: some View {
         let targetHeight = CGFloat(store.desiredPanelHeight)
+        let sidePreviewReq = activeSidePreviewRequest
 
         Group {
             if isHostedInPopover {
@@ -138,7 +190,31 @@ public struct RootContainerView: View {
                 .clipped()
             }
         }
+        .environment(hoverCoordinator)
         .preferredColorScheme(theme.enforcedColorScheme)
+        .onAppear {
+            hoverCoordinator.store = store
+        }
+        .onChange(of: store.mode) { _, newMode in
+            if newMode != .normal {
+                hoverCoordinator.clearHover()
+            }
+        }
+        .onChange(of: store.activeParent) { _, _ in
+            hoverCoordinator.clearHover()
+        }
+        .onChange(of: store.keyboardPreviewLink) { _, newToken in
+            if let newToken {
+                hoverCoordinator.store = store
+                store.ensureMetadataLoaded(for: newToken)
+                if newToken.kind == .file {
+                    hoverCoordinator.ensureThumbnail(for: newToken)
+                }
+            }
+        }
+        .onChange(of: sidePreviewReq) { _, newReq in
+            onSyncSidePreview?(newReq)
+        }
         .onChange(of: targetHeight) { _, newHeight in
             onDesiredHeightChanged?(newHeight)
         }
@@ -148,6 +224,8 @@ public struct RootContainerView: View {
         VStack(spacing: 0) {
             if store.mode == .commandPalette {
                 CommandPaletteView(store: store, theme: theme)
+            } else if store.mode == .linkPicker {
+                LinkPickerView(store: store, theme: theme)
             } else if store.mode == .appearance {
                 AppearanceView(store: store, theme: theme)
             } else if store.mode == .cheatsheet {
@@ -160,6 +238,7 @@ public struct RootContainerView: View {
                     .frame(height: 0.5)
 
                 // Scheme B: Full-width pure luminous main canvas seated between top/bottom chrome bands
+                // (Link preview floats cleanly beside the window via `LinkPreviewPanelController` — zero obstruction!)
                 ZStack {
                     if store.activeParent == nil {
                         TaskListView(store: store, theme: theme)
@@ -185,6 +264,7 @@ public struct RootContainerView: View {
                 bottomInputBar
             }
         }
+        .coordinateSpace(name: "scratchpadHost")
     }
 
     private var panelCard: some View {
@@ -274,33 +354,65 @@ public struct RootContainerView: View {
 
                     Spacer()
 
-                    if !item.subTodos.isEmpty {
-                        Text("\(item.completedSubCount)/\(item.totalSubCount)")
-                            .font(theme.font(size: 10).monospacedDigit())
-                            .foregroundStyle(theme.mutedText)
+                    if !item.subTodos.isEmpty || store.isPinned {
+                        HStack(spacing: 10) {
+                            if !item.subTodos.isEmpty {
+                                Text("\(item.completedSubCount)/\(item.totalSubCount)")
+                                    .font(theme.font(size: 10).monospacedDigit())
+                                    .foregroundStyle(theme.mutedText)
+                            }
+                            if store.isPinned {
+                                pinIndicatorButton
+                            }
+                        }
                     }
                 } else {
                     horizonTextTab(.today)
                     horizonTextTab(.longTerm)
                     Spacer()
-                }
 
-                if store.isPinned {
-                    Button {
-                        store.togglePin()
-                    } label: {
-                        Image(systemName: "pin.fill")
-                            .font(.system(size: 10))
-                            .foregroundStyle(theme.horizonGold)
+                    HStack(spacing: 10) {
+                        if store.isPinned {
+                            pinIndicatorButton
+                        }
+                        brandEmblemButton
                     }
-                    .buttonStyle(.plain)
-                    .help("Unpin (⌘⇧P)")
                 }
             }
             .padding(.horizontal, 16)
         }
         .frame(height: 39)
         .background(theme.chromeBandFill)
+    }
+
+    private var pinIndicatorButton: some View {
+        Button {
+            store.togglePin()
+        } label: {
+            Image(systemName: "pin.fill")
+                .font(.system(size: 10))
+                .foregroundStyle(theme.horizonGold)
+        }
+        .buttonStyle(.plain)
+        .help("Unpin (⌘⇧P)")
+    }
+
+    /// Quiet 1:1 vector Scratchpad brand mark (`3 receding capsules + active TODO bullet-dash`)
+    /// seated cleanly on the right of the home header bar; clicks through to Preferences (`⌘,`).
+    private var brandEmblemButton: some View {
+        Button {
+            store.mode = .appearance
+        } label: {
+            ScratchpadBrandMark(theme: theme)
+                .frame(width: 17, height: 17)
+                .opacity(isBrandMarkHovered ? 1.0 : 0.84)
+                .scaleEffect(isBrandMarkHovered ? 1.04 : 1.0)
+                .animation(.easeOut(duration: 0.14), value: isBrandMarkHovered)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isBrandMarkHovered = $0 }
+        .help("Scratchpad · Preferences (⌘,)")
     }
 
     private func horizonTextTab(_ target: Horizon) -> some View {
@@ -476,7 +588,7 @@ public struct RootContainerView: View {
                     .frame(width: 24, height: 24)
                     .background(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(isCmdKeyHovered ? theme.rowSelectedFill : .clear)
+                            .fill(isCmdKeyHovered ? theme.elevatedSurface : .clear)
                     )
             }
             .buttonStyle(.plain)
@@ -504,5 +616,50 @@ public struct RootContainerView: View {
             }
         }
         return accepted
+    }
+}
+
+/// 1:1 vector Scratchpad emblem matching the App Icon & Menu Bar mark:
+/// 3 receding tonal-slate diagonal capsules + 1 accent-tinted active TODO bullet-dash (`• —`).
+private struct ScratchpadBrandMark: View {
+    let theme: ResolvedTheme
+
+    var body: some View {
+        Canvas { context, size in
+            let scale = min(size.width, size.height) / 18.0
+            context.translateBy(x: size.width / 2, y: size.height / 2)
+            context.scaleBy(x: scale, y: scale)
+            // Top-down Canvas +45° clockwise matches CoreGraphics -45° App Icon geometry 1:1
+            context.rotate(by: .degrees(45))
+
+            let barH: CGFloat = 1.56
+            let barR: CGFloat = barH / 2
+            let neutralBars: [(y: CGFloat, x: CGFloat, w: CGFloat, alpha: Double)] = [
+                (-4.65, -5.6,  9.0, theme.isDark ? 0.24 : 0.22),
+                (-1.55, -3.7, 10.1, theme.isDark ? 0.46 : 0.44),
+                ( 1.55, -6.4, 10.1, theme.isDark ? 0.76 : 0.74)
+            ]
+
+            for bar in neutralBars {
+                let rect = CGRect(x: bar.x, y: bar.y - barH / 2, width: bar.w, height: barH)
+                let path = Path(roundedRect: rect, cornerRadius: barR)
+                context.fill(path, with: .color(theme.primaryText.opacity(bar.alpha)))
+            }
+
+            // Active TODO register (`• —`) harmonized with the current semantic accent
+            let heroH: CGFloat = 1.72
+            let heroRect = CGRect(x: -2.9, y: 4.65 - heroH / 2, width: 6.5, height: heroH)
+            context.fill(
+                Path(roundedRect: heroRect, cornerRadius: heroH / 2),
+                with: .color(theme.horizonGold.opacity(0.95))
+            )
+
+            let dotD: CGFloat = 1.88
+            let dotRect = CGRect(x: -5.25 - dotD / 2, y: 4.65 - dotD / 2, width: dotD, height: dotD)
+            context.fill(
+                Path(ellipseIn: dotRect),
+                with: .color(theme.horizonGold.opacity(0.95))
+            )
+        }
     }
 }

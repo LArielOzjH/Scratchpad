@@ -1,3 +1,4 @@
+import AppKit
 import ScratchpadCore
 import SwiftUI
 
@@ -8,8 +9,8 @@ public struct SubPageView: View {
     public let item: TodoItem
     public let theme: ResolvedTheme
 
-    @FocusState private var isNoteEditorFocused: Bool
     @State private var isTitleHovered: Bool = false
+    @State private var isNoteHovered: Bool = false
 
     private var isEditingParentTitle: Bool {
         if case .insert(.editRoot(let id, _)) = store.mode {
@@ -18,11 +19,19 @@ public struct SubPageView: View {
         return false
     }
 
+    private var isTitleFocused: Bool {
+        store.mode == .normal && store.subPageFocus == .title
+    }
+
+    private var isNoteFocused: Bool {
+        store.mode == .normal && store.subPageFocus == .note
+    }
+
     public var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 12) {
-                    // Parent title (click or press R to rename inline) + ultra-subtle progress line
+                VStack(alignment: .leading, spacing: 11) {
+                    // Parent title (navigate with k/↑ + i/r/↵, press R anytime, or single-click) + progress line
                     VStack(alignment: .leading, spacing: 7) {
                         if isEditingParentTitle {
                             AutoFocusTextField(
@@ -62,19 +71,26 @@ public struct SubPageView: View {
                                 .strikethrough(item.isDone, color: theme.mutedText)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 2)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(isTitleHovered ? theme.rowHoverFill : .clear)
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(isTitleFocused ? theme.rowSelectedFill : (isTitleHovered ? theme.rowHoverFill : .clear))
                                 )
-                                .padding(.horizontal, -4)
+                                .padding(.horizontal, -8)
                                 .contentShape(Rectangle())
                                 .onHover { isTitleHovered = $0 }
                                 .onTapGesture {
                                     store.beginEditParentTitle()
                                 }
-                                .help("Click or press R to rename")
+                                .contextMenu {
+                                    Button("Edit Title") { store.beginEditParentTitle() }
+                                    Button("Edit Notes") { store.beginNoteEdit() }
+                                    Button(item.isDone ? "Mark Undone" : "Mark Done") {
+                                        store.toggleParentDone(parentRef)
+                                    }
+                                }
+                                .help("Click, press i/r/↵ when selected, or press R anytime")
                         }
 
                         if !item.subTodos.isEmpty {
@@ -102,53 +118,102 @@ public struct SubPageView: View {
                             }
                         }
                     }
+                    .id("subpage-title")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 12)
 
-                    // Plain Markdown note area (quiet when empty)
-                    if store.mode == .noteEdit {
-                        TextEditor(text: $store.noteEditorText)
-                            .font(theme.noteFont)
-                            .foregroundStyle(theme.primaryText)
-                            .scrollContentBackground(.hidden)
-                            .frame(minHeight: 72, maxHeight: 140)
-                            .padding(8)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(theme.elevatedSurface)
-                            )
-                            .focused($isNoteEditorFocused)
-                            .onAppear {
-                                DispatchQueue.main.async { isNoteEditorFocused = true }
-                            }
-                            .padding(.horizontal, 12)
-                    } else if !item.notes.isEmpty {
-                        VStack(alignment: .leading, spacing: 5) {
-                            ForEach(Array(item.notes.enumerated()), id: \.offset) { _, line in
-                                NoteLineView(
-                                    line: line,
-                                    theme: theme,
-                                    onOpenLink: { store.onOpenLink?($0) },
-                                    onRevealFile: { store.onRevealFile?($0) }
+                    // Plain Markdown note area (navigate with j/k + i/r/↵, press e anytime, or single-click)
+                    Group {
+                        if store.mode == .noteEdit {
+                            VStack(alignment: .trailing, spacing: 3) {
+                                AutoFocusTextView(
+                                    text: $store.noteEditorText,
+                                    placeholder: "Write notes, paste URLs, or drop files…",
+                                    font: theme.nsFont(size: 12, weight: .regular),
+                                    textColor: theme.nsPrimaryText,
+                                    placeholderColor: theme.nsMutedText,
+                                    onCommit: {
+                                        store.commitNoteEdit()
+                                    },
+                                    onEndEditingOutside: {
+                                        if store.mode == .noteEdit {
+                                            store.commitNoteEdit()
+                                        }
+                                    }
                                 )
+                                .frame(minHeight: 74, maxHeight: 144)
+
+                                Text("Esc / ⌘↵ to save")
+                                    .font(theme.font(size: 9.5))
+                                    .foregroundStyle(theme.mutedText)
+                                    .padding(.trailing, 4)
                             }
+                            .padding(.horizontal, 7)
+                            .padding(.top, 5)
+                            .padding(.bottom, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(theme.inputFieldFill)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(theme.horizonGold.opacity(0.62), lineWidth: 0.85)
+                            )
+                            .padding(.horizontal, 8)
+                        } else if !item.notes.isEmpty {
+                            VStack(alignment: .leading, spacing: 5) {
+                                ForEach(Array(item.notes.enumerated()), id: \.offset) { _, line in
+                                    NoteLineView(
+                                        line: line,
+                                        theme: theme,
+                                        onOpenLink: { store.onOpenLink?($0) },
+                                        onRevealFile: { store.onRevealFile?($0) },
+                                        onTapProse: { store.beginNoteEdit() }
+                                    )
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(isNoteFocused ? theme.rowSelectedFill : (isNoteHovered ? theme.rowHoverFill : .clear))
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        store.beginNoteEdit()
+                                    }
+                            )
+                            .padding(.horizontal, 4)
+                            .onHover { isNoteHovered = $0 }
+                            .contextMenu {
+                                Button("Edit Notes") { store.beginNoteEdit() }
+                                Divider()
+                                Button("Clear Notes", role: .destructive) { store.clearActiveNotes() }
+                            }
+                            .help("Click text, press i/r/↵ when selected, or press e anytime")
+                        } else {
+                            Button {
+                                store.beginNoteEdit()
+                            } label: {
+                                Text("Add note…")
+                                    .font(theme.font(size: 11.5))
+                                    .foregroundStyle(isNoteFocused || isNoteHovered ? theme.secondaryText : theme.mutedText)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(isNoteFocused ? theme.rowSelectedFill : (isNoteHovered ? theme.rowHoverFill : .clear))
+                                    )
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.horizontal, 4)
+                            .onHover { isNoteHovered = $0 }
+                            .help("Click, press i/r/↵ when selected, or press e anytime")
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 12)
-                        .contentShape(Rectangle())
-                        .onTapGesture(count: 2) { store.beginNoteEdit() }
-                    } else {
-                        Button {
-                            store.beginNoteEdit()
-                        } label: {
-                            Text("Add note…")
-                                .font(theme.font(size: 11.5))
-                                .foregroundStyle(theme.mutedText)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 12)
                     }
+                    .id("subpage-note")
 
                     if !item.subTodos.isEmpty {
                         Rectangle()
@@ -168,29 +233,29 @@ public struct SubPageView: View {
                                     .id(sub.id)
                                 } else {
                                     SubTodoRowView(
+                                        parentRef: parentRef,
                                         sub: sub,
-                                        isSelected: store.mode == .normal && store.subCursor == index,
+                                        isSelected: store.mode == .normal && store.subPageFocus == .subTodo(index),
                                         isLongTermParent: parentRef.horizon == .longTerm,
                                         store: store,
                                         theme: theme,
                                         onSelect: {
-                                            store.subCursor = index
-                                            store.mode = .normal
+                                            store.selectSubPageFocus(.subTodo(index))
                                         },
                                         onToggleDone: {
-                                            store.subCursor = index
+                                            store.selectSubPageFocus(.subTodo(index))
                                             store.toggleSubTodo(parentRef: parentRef, subID: sub.id)
                                         },
                                         onEdit: {
-                                            store.subCursor = index
+                                            store.selectSubPageFocus(.subTodo(index))
                                             store.beginEditFocused()
                                         },
                                         onTogglePrefetch: {
-                                            store.subCursor = index
+                                            store.selectSubPageFocus(.subTodo(index))
                                             store.togglePrefetchForFocused()
                                         },
                                         onDelete: {
-                                            store.subCursor = index
+                                            store.selectSubPageFocus(.subTodo(index))
                                             store.deleteFocused()
                                         }
                                     )
@@ -205,11 +270,18 @@ public struct SubPageView: View {
                 .padding(.vertical, 10)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .onChange(of: store.subCursor) { _, newIdx in
-                let subs = store.activeSubTodos
-                if newIdx >= 0 && newIdx < subs.count {
-                    withAnimation(.easeOut(duration: 0.10)) {
-                        proxy.scrollTo(subs[newIdx].id, anchor: .center)
+            .onChange(of: store.subPageFocus) { _, newFocus in
+                withAnimation(.easeOut(duration: 0.12)) {
+                    switch newFocus {
+                    case .title:
+                        proxy.scrollTo("subpage-title", anchor: .top)
+                    case .note:
+                        proxy.scrollTo("subpage-note", anchor: nil)
+                    case .subTodo(let newIdx):
+                        let subs = store.activeSubTodos
+                        if newIdx >= 0 && newIdx < subs.count {
+                            proxy.scrollTo(subs[newIdx].id, anchor: nil)
+                        }
                     }
                 }
             }
@@ -218,6 +290,7 @@ public struct SubPageView: View {
 }
 
 private struct SubTodoRowView: View {
+    let parentRef: ParentRef
     let sub: SubTodo
     let isSelected: Bool
     let isLongTermParent: Bool
@@ -229,7 +302,13 @@ private struct SubTodoRowView: View {
     let onTogglePrefetch: () -> Void
     let onDelete: () -> Void
 
+    @Environment(LinkHoverCoordinator.self) private var hoverCoordinator: LinkHoverCoordinator?
     @State private var isHovered = false
+
+    private var singleBareLink: LinkToken? {
+        let parsed = sub.parsed
+        return (parsed.isBareLinkOnly && parsed.links.count == 1) ? parsed.links.first : nil
+    }
 
     var body: some View {
         HStack(alignment: .center, spacing: 8.5) {
@@ -252,21 +331,41 @@ private struct SubTodoRowView: View {
             .buttonStyle(.plain)
 
             VStack(alignment: .leading, spacing: 2.5) {
-                Text(sub.displayTitle)
-                    .font(theme.titleFont)
-                    .foregroundStyle(sub.isDone ? theme.mutedText : theme.primaryText)
-                    .strikethrough(sub.isDone, color: theme.mutedText)
+                if let bare = singleBareLink {
+                    HStack(spacing: 5) {
+                        Image(systemName: bare.kind == .file ? "doc.text" : "arrow.up.right")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(theme.horizonGold.opacity(sub.isDone ? 0.45 : 0.88))
+                        Text(sub.displayTitle)
+                            .font(theme.titleFont)
+                            .foregroundStyle(sub.isDone ? theme.mutedText : theme.primaryText)
+                            .strikethrough(sub.isDone, color: theme.mutedText)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if store.loadingMetadataTargets.contains(bare.target) {
+                            Text("Fetching…")
+                                .font(theme.font(size: 10))
+                                .foregroundStyle(theme.mutedText)
+                        }
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Text(sub.displayTitle)
+                        .font(theme.titleFont)
+                        .foregroundStyle(sub.isDone ? theme.mutedText : theme.primaryText)
+                        .strikethrough(sub.isDone, color: theme.mutedText)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
-                if !sub.links.isEmpty {
-                    ChipFlowLayout(spacing: 5, lineSpacing: 3) {
-                        ForEach(sub.links) { link in
-                            LinkChipView(
-                                token: link,
-                                theme: theme,
-                                onOpen: { store.onOpenLink?($0) },
-                                onRevealFile: { store.onRevealFile?($0) }
-                            )
+                    if !sub.links.isEmpty {
+                        ChipFlowLayout(spacing: 5, lineSpacing: 3) {
+                            ForEach(sub.links) { link in
+                                LinkChipView(
+                                    token: link,
+                                    theme: theme,
+                                    onOpen: { store.onOpenLink?($0) },
+                                    onRevealFile: { store.onRevealFile?($0) }
+                                )
+                            }
                         }
                     }
                 }
@@ -288,10 +387,26 @@ private struct SubTodoRowView: View {
                 .fill(isSelected ? theme.rowSelectedFill : (isHovered ? theme.rowHoverFill : .clear))
         )
         .contentShape(Rectangle())
-        .onTapGesture { onSelect() }
-        .onHover { isHovered = $0 }
+        .onTapGesture(count: 2) { onEdit() }
+        .onTapGesture(count: 1) { onSelect() }
+        .onHover { inside in
+            isHovered = inside
+            if let bare = singleBareLink {
+                hoverCoordinator?.handleHover(inside, token: bare)
+            }
+        }
         .contextMenu {
             Button("Edit Title") { onEdit() }
+            if TaskTextParser.bareWebURLToUnfurl(in: sub.rawText) != nil {
+                Button("Fetch Title") {
+                    store.fetchTitleForSubTodo(parentID: parentRef.id, subID: sub.id, horizon: parentRef.horizon)
+                }
+            }
+            if let firstLink = sub.links.first {
+                Button(firstLink.kind == .file ? "Open File" : "Open Link") {
+                    store.onOpenLink?(firstLink)
+                }
+            }
             Button(sub.isDone ? "Mark Undone" : "Mark Done") { onToggleDone() }
             if isLongTermParent {
                 Button(sub.isPrefetchedToday ? "Evict from Present" : "Prefetch to Present") {

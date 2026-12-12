@@ -109,8 +109,9 @@ public struct CheatsheetView: View {
             id: "tools",
             title: "Tools",
             rows: [
-                ShortcutRow(id: 17, label: "Open link / file", keys: ["g", "x"], isChord: true),
+                ShortcutRow(id: 17, label: "Open link / picker", keys: ["g", "x"], isChord: true),
                 ShortcutRow(id: 18, label: "Reveal file in Finder", keys: ["g", "f"], isChord: true),
+                ShortcutRow(id: 24, label: "Preview link / abstract", keys: ["g", "p"], isChord: true),
                 ShortcutRow(id: 19, label: "Filter list", keys: ["/"], isChord: false),
                 ShortcutRow(id: 20, label: "Command palette", keys: ["⌘K", ":"], isChord: false),
                 ShortcutRow(id: 21, label: "Pin panel on top", keys: ["⌘⇧P"], isChord: false),

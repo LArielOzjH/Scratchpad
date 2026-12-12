@@ -222,17 +222,29 @@ public struct ResolvedTheme {
             : Color(red: 0.961, green: 0.965, blue: 0.973) // #F5F6F8
     }
 
-    /// Crisp Vim cursor / selected row surface (`#EEEFF2` light / `#282A30` dark).
+    /// Ultra-light accent-tinted Vim cursor / selected row wash — independently calibrated per accent
+    /// across Light & Dark so selection reads effortlessly without overpowering typography.
     public var rowSelectedFill: Color {
-        isDark
-            ? Color.white.opacity(0.085)
-            : Color(red: 0.933, green: 0.937, blue: 0.949) // #EEEFF2
+        switch config.accent {
+        case .amber:
+            return horizonGold.opacity(isDark ? 0.15 : 0.105)
+        case .coral:
+            return horizonGold.opacity(isDark ? 0.145 : 0.088)
+        case .indigo:
+            return horizonGold.opacity(isDark ? 0.16 : 0.095)
+        case .teal:
+            return horizonGold.opacity(isDark ? 0.155 : 0.095)
+        case .graphite:
+            return isDark
+                ? Color.white.opacity(0.085)
+                : Color(red: 0.933, green: 0.937, blue: 0.949) // #EEEFF2
+        }
     }
 
     public var elevatedSurface: Color {
         isDark
             ? Color.white.opacity(0.068)
-            : Color(red: 0.945, green: 0.949, blue: 0.961) // #F1F2F5
+            : Color.black.opacity(0.046)
     }
 
     public var hairlineBorder: Color {

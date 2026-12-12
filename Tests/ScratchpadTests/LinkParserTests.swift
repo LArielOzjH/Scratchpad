@@ -104,4 +104,76 @@ struct LinkParserTests {
             Issue.record("Expected web link segment at index 3")
         }
     }
+
+    @Test("Extracts arXiv IDs from alphaXiv, arXiv, and HF Papers and detects bare URLs for unfurling")
+    func alphaXivAndBareURLUnfurl() {
+        #expect(LinkParser.extractArxivID(from: "https://www.alphaxiv.org/abs/2612.09494") == "2612.09494")
+        #expect(LinkParser.extractArxivID(from: "https://alphaxiv.org/overview/2612.04175v2") == "2612.04175v2")
+        #expect(LinkParser.extractArxivID(from: "https://arxiv.org/pdf/2305.12345.pdf") == "2305.12345")
+        #expect(LinkParser.extractArxivID(from: "https://huggingface.co/papers/2402.01234") == "2402.01234")
+        #expect(LinkParser.extractArxivID(from: "https://github.com/riscv/riscv-isa-manual") == nil)
+
+        let links = LinkParser.extractLinks(from: "https://www.alphaxiv.org/abs/2612.09494")
+        #expect(links.count == 1)
+        #expect(links[0].label == "alphaXiv:2612.09494")
+
+        let bare = TaskTextParser.bareWebURLToUnfurl(in: "https://www.alphaxiv.org/abs/2612.09494 @today")
+        #expect(bare?.target == "https://www.alphaxiv.org/abs/2612.09494")
+
+        // Custom title is never treated as a bare URL
+        #expect(TaskTextParser.bareWebURLToUnfurl(in: "Near-Data Processing https://www.alphaxiv.org/abs/2612.09494") == nil)
+        #expect(TaskTextParser.bareWebURLToUnfurl(in: "[My Paper](https://www.alphaxiv.org/abs/2612.09494)") == nil)
+
+        let prepended = TaskTextParser.prependingTitle("Memory-Centric\n  Transformer\tEngine", to: "https://www.alphaxiv.org/abs/2612.09494 @today")
+        #expect(prepended == "Memory-Centric Transformer Engine https://www.alphaxiv.org/abs/2612.09494 @today")
+        let reparsed = TaskTextParser.parse(prepended)
+        #expect(reparsed.displayTitle == "Memory-Centric Transformer Engine")
+        #expect(reparsed.isBareLinkOnly == false)
+        #expect(reparsed.isPrefetchedToday == true)
+    }
+
+    @Test("Parses arXiv Atom XML and generic HTML meta tags accurately")
+    func metadataParsers() {
+        let xml = #"""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <title>ArXiv Query: id_list=2612.09494</title>
+          <entry>
+            <title>Memory-Centric Computing
+              for Long-Context LLMs</title>
+            <summary>  We propose a near-bank processing architecture
+              for Conventional GPU$\unicode{x2013}$HBM systems---improving \emph{latency} by 4.2\%. </summary>
+            <published>2026-12-03T18:00:00Z</published>
+            <author><name>Alice Chen</name></author>
+            <author><name>Bob Lin</name></author>
+            <author><name>Carol Wu</name></author>
+          </entry>
+        </feed>
+        """#.data(using: .utf8)!
+
+        let arxivMeta = LinkMetadataFetcher.parseArxivAtomXML(
+            xml,
+            originalTarget: "https://www.alphaxiv.org/abs/2612.09494",
+            arxivID: "2612.09494"
+        )
+        #expect(arxivMeta?.title == "Memory-Centric Computing for Long-Context LLMs")
+        #expect(arxivMeta?.subtitle == "Alice Chen et al. · 2026")
+        #expect(arxivMeta?.summary == "We propose a near-bank processing architecture for Conventional GPU–HBM systems—improving latency by 4.2%.")
+        #expect(arxivMeta?.sourceBadge == "alphaXiv:2612.09494")
+
+        let html = """
+        <html><head>
+          <meta name="citation_title" content="CXL-Enabled Shared Memory &amp; Coherence" />
+          <meta property="og:description" content="An evaluation of CXL 3.0 pooled memory." />
+          <title>[2612.09494] Fallback Title | alphaXiv</title>
+        </head></html>
+        """
+        let htmlMeta = LinkMetadataFetcher.parseHTMLMetadata(
+            html,
+            target: "https://example.org/paper",
+            fallbackBadge: "example.org/paper"
+        )
+        #expect(htmlMeta?.title == "CXL-Enabled Shared Memory & Coherence")
+        #expect(htmlMeta?.summary == "An evaluation of CXL 3.0 pooled memory.")
+    }
 }

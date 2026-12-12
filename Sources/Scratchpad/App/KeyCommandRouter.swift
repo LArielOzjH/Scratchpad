@@ -7,10 +7,16 @@ import ScratchpadCore
 public final class KeyCommandRouter {
     nonisolated(unsafe) private var monitor: Any?
     private let activeWindowProvider: () -> NSWindow?
+    private let secondaryWindowProvider: (() -> NSWindow?)?
     private weak var store: ScratchpadStore?
 
-    public init(activeWindowProvider: @escaping () -> NSWindow?, store: ScratchpadStore) {
+    public init(
+        activeWindowProvider: @escaping () -> NSWindow?,
+        secondaryWindowProvider: (() -> NSWindow?)? = nil,
+        store: ScratchpadStore
+    ) {
         self.activeWindowProvider = activeWindowProvider
+        self.secondaryWindowProvider = secondaryWindowProvider
         self.store = store
     }
 
@@ -38,8 +44,13 @@ public final class KeyCommandRouter {
     private func process(_ event: NSEvent) -> NSEvent? {
         guard let window = activeWindowProvider(),
               let store,
-              window.isVisible,
-              event.window === window else {
+              window.isVisible else {
+            return event
+        }
+        let secondaryWindow = secondaryWindowProvider?()
+        let matchesHost = event.window === window
+        let matchesSecondary = (secondaryWindow != nil && event.window === secondaryWindow)
+        guard matchesHost || matchesSecondary else {
             return event
         }
 

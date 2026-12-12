@@ -121,6 +121,26 @@ public struct ParsedTaskText: Equatable, Sendable {
     public let isPrefetchedToday: Bool
     public let markerColor: MarkerColor?
     public let links: [LinkToken]
+    /// True when the raw task text contained only link(s) and no custom title prose.
+    public let isBareLinkOnly: Bool
+
+    public init(
+        displayTitle: String,
+        tags: [String],
+        priority: Priority,
+        isPrefetchedToday: Bool,
+        markerColor: MarkerColor?,
+        links: [LinkToken],
+        isBareLinkOnly: Bool = false
+    ) {
+        self.displayTitle = displayTitle
+        self.tags = tags
+        self.priority = priority
+        self.isPrefetchedToday = isPrefetchedToday
+        self.markerColor = markerColor
+        self.links = links
+        self.isBareLinkOnly = isBareLinkOnly
+    }
 }
 
 public struct SubTodo: Identifiable, Equatable, Hashable, Sendable {
@@ -187,6 +207,18 @@ public struct TodoItem: Identifiable, Equatable, Hashable, Sendable {
         var seen = Set<String>()
         var result: [LinkToken] = []
         for link in titleLinks + noteLinks {
+            if seen.insert(link.target).inserted {
+                result.append(link)
+            }
+        }
+        return result
+    }
+
+    /// All links across title, notes, and sub-tasks (deduplicated, preserving visual order).
+    public var allLinksIncludingSubTodos: [LinkToken] {
+        var seen = Set<String>()
+        var result: [LinkToken] = []
+        for link in titleLinks + noteLinks + subTodos.flatMap(\.links) {
             if seen.insert(link.target).inserted {
                 result.append(link)
             }
